@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 悬浮面板里的动作行：序号 + 类型 + 坐标，点整行去主界面改参数，右侧单独试跑/删除 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rowRoot"
+    android:layout_width="match_parent"
+    android:layout_height="36dp"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="2dp">
+
+    <TextView
+        android:id="@+id/rowNum"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:background="@drawable/bg_round_dim"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:textColor="#FF93C5FD"
+        android:textSize="9.5sp"
+        android:textStyle="bold" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="7dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/rowTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="#FFE8EEF8"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/rowSub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="#FF64748B"
+            android:textSize="9.5sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/rowPlay"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:gravity="center"
+        android:text="▶"
+        android:textColor="#FF93A1B5"
+        android:textSize="10sp" />
+
+    <TextView
+        android:id="@+id/rowDel"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:gravity="center"
+        android:text="✕"
+        android:textColor="#FF94A3B8"
+        android:textSize="10sp" />
+</LinearLayout>

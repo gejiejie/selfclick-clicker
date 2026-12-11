@@ -1,0 +1,315 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:gravity="end">
+
+    <!-- 收起时的悬浮球 -->
+    <FrameLayout
+        android:id="@+id/ball"
+        android:layout_width="54dp"
+        android:layout_height="54dp"
+        android:background="@drawable/bg_ball"
+        android:elevation="8dp">
+
+        <TextView
+            android:id="@+id/ballIcon"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:text="▶"
+            android:textColor="#FFFFFFFF"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/ballDot"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:layout_gravity="top|end"
+            android:layout_margin="6dp"
+            android:background="@drawable/bg_ball"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- 展开的面板：状态 → 开始/停止 → 动作列表（可点行改参数）→ 工具条 -->
+    <LinearLayout
+        android:id="@+id/panel"
+        android:layout_width="296dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:elevation="10dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/dragHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="6dp">
+
+            <TextView
+                android:id="@+id/tvTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="轻点助手"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textColor="#FFFFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvStatusDot"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:text="● 待机"
+                android:textColor="#FF94A3B8"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/btnCollapse"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:background="@drawable/bg_round_dim"
+                android:gravity="center"
+                android:text="⌄"
+                android:textColor="#FFE2E8F0"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnHide"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_round_dim"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="#FFE2E8F0"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_chip"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
+            android:text="待机中"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:textColor="#FFCBD5E1"
+            android:textSize="11.5sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnStart"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_weight="1.4"
+                android:background="@drawable/bg_btn_primary"
+                android:gravity="center"
+                android:text="▶ 开始"
+                android:textColor="#FFFFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnStop"
+                android:layout_width="0dp"
+                android:layout_height="42dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_danger"
+                android:gravity="center"
+                android:text="■ 停止"
+                android:textColor="#FFFCA5A5"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvListTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="动作列表 · 点一行改参数"
+                android:maxLines="1"
+                android:textColor="#FF64748B"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/tvCount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="0 次"
+                android:textColor="#FF94A3B8"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/actScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:scrollbars="none"
+            android:overScrollMode="never">
+
+            <LinearLayout
+                android:id="@+id/actList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+
+        <TextView
+            android:id="@+id/tvEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingVertical="12dp"
+            android:gravity="center"
+            android:text="还没有动作 · 用下面「录制」或「取点」加"
+            android:textColor="#FF475569"
+            android:textSize="10.5sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tvBind"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:paddingHorizontal="2dp"
+            android:text="绑定应用：不限制"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="#FF64748B"
+            android:textSize="10.5sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnRecord"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="● 录制"
+                android:textColor="#FFE2E8F0"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/btnPick"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="⊕ 取点"
+                android:textColor="#FFE2E8F0"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/btnSample"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="▣ 取样"
+                android:textColor="#FFE2E8F0"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/btnPoints"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1.2"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="显示点"
+                android:textColor="#FF94A3B8"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnBind"
+                android:layout_width="0dp"
+                android:layout_height="32dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="记当前"
+                android:textColor="#FF94A3B8"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/btnApp"
+                android:layout_width="0dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="⚙ 管理"
+                android:textColor="#FF94A3B8"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/btnPause"
+                android:layout_width="0dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="Ⅱ 暂停"
+                android:textColor="#FF94A3B8"
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/btnClear"
+                android:layout_width="0dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_ghost"
+                android:gravity="center"
+                android:text="清空"
+                android:textColor="#FFFCA5A5"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

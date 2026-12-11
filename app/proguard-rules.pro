@@ -1,0 +1,2 @@
+-keep class com.selfclick.auto.** { *; }
+-dontwarn org.jetbrains.annotations.**
