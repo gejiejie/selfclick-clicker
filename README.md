@@ -6,28 +6,20 @@
 
 ## 直接下载
 
-| 版本 | 大小 | 系统要求 |
-| --- | --- | --- |
-| 轻点助手 v2.31 APK（本地包，Release 未上传） | 43.1 MB | Android 7.0（API 24）及以上 |
-| [轻点助手 v2.28 APK](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.28/SelfClick-v2.28.apk) | 43.1 MB | Android 7.0（API 24）及以上 |
-| [轻点助手 v2.27 APK](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.27/SelfClick-v2.27.apk) | 43.1 MB | Android 7.0（API 24）及以上 |
-| [轻点助手 v2.26 APK](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.26/SelfClick-v2.26.apk) | 1.2 MB | Android 7.0（API 24）及以上 |
-| [轻点助手 v2.25 APK](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.25/SelfClick-v2.25.apk) | 1.2 MB | Android 7.0（API 24）及以上 |
-| [轻点助手 v2.24 APK](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.24/SelfClick-v2.24.apk) | 1.2 MB | Android 7.0（API 24）及以上 |
-| [轻点助手 v2.23 APK](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.23/SelfClick-v2.23.apk) | 1.2 MB | Android 7.0（API 24）及以上 |
+| 版本 | 定位 | 大小 | 下载 |
+| --- | --- | ---: | --- |
+| **v2.31** | 内置离线 OCR 的功能修复正式版 | 43.06 MiB | [APK](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.31/SelfClick-v2.31.apk) · [源码](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.31/SelfClick-v2.31-source-clean.zip) · [说明](https://github.com/gejiejie/selfclick-clicker/releases/tag/v2.31) |
+| **v2.26** | 无内置 OCR 模型的轻量功能冻结版 | 1.21 MiB | [APK](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.26/SelfClick-v2.26.apk) · [源码](https://github.com/gejiejie/selfclick-clicker/releases/download/v2.26/SelfClick-v2.26-source-clean.zip) · [说明](https://github.com/gejiejie/selfclick-clicker/releases/tag/v2.26) |
+| v2.32–v2.34 | vivo / OriginOS 无障碍兼容性实验版（预发布，未稳定解决） | 约 43 MiB | [Release 与说明](https://github.com/gejiejie/selfclick-clicker/releases/tag/v2.32-vivo-experiments) |
+| v1.0–v2.32 | 本地历史安装包归档，共 30 个 APK | — | [归档 Release](https://github.com/gejiejie/selfclick-clicker/releases/tag/archive-v1.0-v2.32) |
 
-> **v2.31**：45,156,096 字节（43.1 MB），SHA256 `DE4D5A4FC3F67FF32654EDEF84560DB9EC52932F7CDCE665F5A2E7858F46776E`，versionCode 51。修「录制后运行仍可能打开最后一个动作修改页」：启动态在点击入口立即生效、把手立即注销、运行中残留事件与 PointCard 双重拦截；编号/录制落点改为浅色小圈，序号移到圈外；录制使用 MotionEvent 事件时间，保留 <80ms 真实间隔，录制动作不再叠加坐标随机化和拟人时间抖动，并按目标时间线扣除系统回调耗时。模拟器连续五轮无修改页误弹、无把手累积，后四轮间隔实测 82ms / 534–537ms（目标 80ms / 530ms）。**Release 未上传，直链等上传后才可下**。
-> **v2.30**：45,156,096 字节（43.1 MB），SHA256 `f3aa7e7f06d7328333c1277a6c03879d52e2b0a59740e0db334da51842de4b71`，versionCode 50。修「试跑这步」形同虚设（`perform()` 看到 `running=false` 直接返回，面板/卡片上点「试跑这步」什么都不发生）—— 新增试跑状态并让找图/找色/找控件/找文字的等待循环也认它，试跑前先撤掉可触摸把手防止注入的点击打到把手；同时修标记层线程安全（找图循环在后台线程调 WindowManager，现在回主线程）与「编号圈压在悬浮球上把 ▶ 图标盖住」的问题。**Release 未上传，直链等上传后才可下**。
-> **v2.29**：45,156,096 字节（43.1 MB），SHA256 `e7e7c1fa29066d60d452068c3d63beb7f376b84bfcc58ff2507b95b4ad2f75ae`，versionCode 49。真机反馈修复：①录制完成后点悬浮球会被最后一个动作的编号把手抢走点击、弹出该动作的修改卡片 → 编号把手与悬浮球/面板重叠时自动让开，面板展开时整层编号点隐藏；②按 ✓ 结束录制前的那段空档不再录成等待（去掉 loopTail），循环回第一笔按第一条 delay / 方案默认间隔；③点图：单点没命中控件时直接以手指为中心框默认大小（不再只弹提示），控件吸附修掉「刚吸附就被拖拽逻辑清空」的老 bug、整屏容器不再当模板，选区期间不再把球/编号点截进画面或盖住选图，锚点附近搜索半径默认 20%（原来 0 被按 ±3% 算、几乎必然放不下模板），多命中默认点离锚点最近的一处。**Release 未上传，直链等上传后才可下**。
-> **v2.28**：45,156,092 字节（43.1 MB），SHA256 `7777BE38C8A66E7504BAA77E48983CBFD07AF9DAB5961260721FC43BA1BAD0BD`，versionCode 48。修三处：①「录制尾部停顿」独立成 loopTail 字段，不再占用第一条的 delay —— 用户手动填的第一条 delay 首轮也会等（原来被吞）；②追加录制（方案里已有动作）不再把尾部停顿写进新段第一笔；③找文字的「同屏多处时」默认改成「离锚点最近」，文案从「最像的」改成「按识别顺序」（OCR 没有相似度，原文案误导）。顺带把 OCR 提速：知道要找什么字时命中即停，识别器在无障碍连上时预热。**Release 未上传，直链等上传后才可下**。
-> **v2.27**：45,156,096 字节（43.1 MB），SHA256 `62525DEE6DE5AF93E186D049F1F2305FD3E59A3F733757FC98D7390FBBF57FFB`，新增「找文字点击」动作（端侧离线 OCR，模型随 APK 打包，不联网、不上传截图），重写找图算法（修掉自匹配只有 0.91 的采样相位错位，现自匹配 100%；同屏多处相似不再判失败，改为按区域/锚点消歧），FIND 与 FIND_TEXT 都能设搜索区域与锚点；录制等待时长修掉「循环回到第一笔不等」与「录完到按 ✓ 的尾部停顿丢失」。**体积从 1.2 MB 涨到 43 MB 是 OCR 中文模型（ML Kit bundled）带来的，只影响安装包，不影响运行内存与联网；没有新增 INTERNET 权限。v2.27 的 Release 尚未上传（按用户要求只做本地改动），上面那条直链要等上传后才可下。**
-> **v2.26**：1,272,293 字节，SHA256 `bfc01bd9248c4d0eb9aafb2fc0a08b3b07769744b1222ec56691699dab5ef6e9`，修掉「拖动动作后闪退、再进秒退」（分隔条 key 撞车），拖动改成边走边换位；「按顺序跑方案」改由悬浮球启动；方案页加拖动排序、搜索、多选批量、合并、单方案导出导入。**v2.26 的 Release 尚未上传，上面那条直链要等上传后才可下**。
-> **v2.25**：1,258,477 字节，SHA256 `8253f259fe683b340662f3fa0d6f87db5277a7820cbf8b05ec1304ee4b3d6563`，新增「设置 → 诊断日志（可导出 txt）」「绑定应用 → 手动填包名（分身/双开）」「动作 ⋮ → 移到最前」，并给动作列表加了拖动到边缘自动滚动。
-> **v2.24**：1,248,657 字节，SHA256 `1eaa91e3703f8b9b31c9bee447b5fb894e9f9c15bfe9e6b85cfa829d833b3b7d`，修复「条件命中误判」。
-> **v2.23**：1,248,557 字节，SHA256 `a3096ad564e578e4e93dc4c0ac64df7778ae84fa9dd018bdc2b30eeceefb8acb`。
-> v2.18~v2.26 各版本改了什么见 Releases 页面对应版本的说明。
+完整修改记录见 [CHANGELOG.md](https://github.com/gejiejie/selfclick-clicker/blob/master/CHANGELOG.md) 或各 Release 页面；每个正式 APK 均附 `.sha256` 校验文件。
 
-所有版本都在 [Releases](https://github.com/gejiejie/selfclick-clicker/releases) 页面。APK 使用 Android debug 证书签名，可以直接侧载安装；同签名的后续版本可直接覆盖升级，数据保留。
+> **体积说明**：v2.27 起 APK 从约 1.2 MB 增至约 43 MB，主要原因是 ML Kit 文字识别原生库为 `arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64` 四个 ABI 各打包一份；OCR 模型 assets 约 2.38 MiB。后续可用 ABI splits / App Bundle / `abiFilters` 出真机专用包，arm64-only 预计约 15 MiB，但裁剪后需要回归 OCR、找图和手势执行。
+>
+> **vivo 限制说明**：v2.32–v2.34 尝试了 `isAccessibilityTool`、移除截屏能力声明、更换 `applicationId` 等方向，在部分 vivo / OriginOS 5 机型上仍可能被系统安全策略关闭。无 root、无系统签名、非 Device Owner 的普通侧载方案不能保证长期可用；详见实验版 Release 说明。
+
+APK 使用同一 Android debug 证书签名，可以直接侧载安装；同签名版本可覆盖升级，数据保留。更换包名的 v2.34 实验包不能与正式包直接覆盖升级。
 
 ## 能做什么
 
@@ -68,7 +60,7 @@ echo "sdk.dir=/path/to/Android/sdk" > local.properties
 ./gradlew assembleRelease     # 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
-- release 走 `signingConfig = debug` + R8 + 资源裁剪，成品约 1.2 MB；要正式分发请换成自己的 keystore（换签名需要先卸载旧版）。
+- release 走 `signingConfig = debug` + R8 + 资源裁剪；v2.26 轻量包约 1.2 MB，v2.27 起因内置 OCR 原生库约 43 MB。要正式分发请换成自己的 keystore（换签名需要先卸载旧版）。
 - `gradle-wrapper.properties` 里的分发地址指向腾讯云镜像，国内网络更稳；能直连 `services.gradle.org` 的话改回去也行。
 - 依赖仓库配了阿里云镜像 + google() + mavenCentral()，见 `settings.gradle.kts`。
 
@@ -109,6 +101,7 @@ app/src/main/java/com/selfclick/auto/
 - 找图依赖截图模板，分辨率/DPI 差异大或界面换主题时匹配率会下降，建议在同一台设备上取样。
 - 截图节流约 480ms，找图轮询别设太密。
 - 无障碍服务在应用被强停、重启后可能被系统关闭，需要重新开启。
+- 部分 vivo / OriginOS 机型的安全中心可能以“风险应用监控”为由强制关闭无障碍；v2.32–v2.34 的实验性适配未形成稳定绕过方案，请以自己设备的实际系统策略为准。
 
 ## 版权与使用范围
 
