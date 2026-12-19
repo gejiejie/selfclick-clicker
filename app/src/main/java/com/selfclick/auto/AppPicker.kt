@@ -213,13 +213,15 @@ private suspend fun loadApps(): List<AppEntry> = withContext(Dispatchers.IO) {
 
 @Composable
 fun AppPickerDialog(
-    current: String,
-    onPick: (String) -> Unit,
+    current: List<String>,
+    onConfirm: (List<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    // 多选：勾上的先记在本地，点「确定」才写回方案
+    val picked = remember { mutableStateListOf<String>().also { it.addAll(current) } }
 
     LaunchedEffect(Unit) {
         apps = loadApps()
@@ -244,9 +246,9 @@ fun AppPickerDialog(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("绑定到哪个应用", color = C.T1, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("绑定到哪些应用", color = C.T1, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Text(
-                "绑定后只有在这个应用里才跑，切走会自动暂停等待，切回来接着跑",
+                "可以勾多个（分屏两个 App 都选上，脚本在两个里都能跑）；切走会自动暂停等待，切回来接着跑",
                 color = C.T3, fontSize = 11.sp, lineHeight = 15.sp
             )
 
@@ -265,16 +267,16 @@ fun AppPickerDialog(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (current.isBlank()) C.AccentSoft else C.S2)
-                    .clickable { onPick("") }
+                    .background(if (picked.isEmpty()) C.AccentSoft else C.S2)
+                    .clickable { picked.clear() }
                     .padding(horizontal = 12.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("不绑定", color = if (current.isBlank()) Color(0xFF93C5FD) else C.T1, fontSize = 13.sp)
+                Text("不绑定", color = if (picked.isEmpty()) Color(0xFF93C5FD) else C.T1, fontSize = 13.sp)
                 Spacer(Modifier.width(8.dp))
                 Text("任何界面都能跑", color = C.T3, fontSize = 11.sp)
                 Spacer(Modifier.weight(1f))
-                if (current.isBlank()) Text("当前", color = C.Accent, fontSize = 11.sp)
+                if (picked.isEmpty()) Text("当前", color = C.Accent, fontSize = 11.sp)
             }
 
             when {
@@ -282,13 +284,15 @@ fun AppPickerDialog(
                 filtered.isEmpty() -> Text("没有匹配的应用", color = C.T3, fontSize = 12.sp)
                 else -> LazyColumn(Modifier.heightIn(max = 400.dp)) {
                     items(filtered, key = { it.pkg }) { app ->
-                        val on = app.pkg == current
+                        val on = app.pkg in picked
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (on) C.AccentSoft else Color.Transparent)
-                                .clickable { onPick(app.pkg) }
+                                .clickable {
+                                    if (on) picked.remove(app.pkg) else picked.add(app.pkg)
+                                }
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -311,14 +315,32 @@ fun AppPickerDialog(
                                     maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (on) Text("✓", color = C.Accent, fontSize = 13.sp)
+                            Text(
+                                if (on) "✓" else "○",
+                                color = if (on) C.Accent else C.T3, fontSize = 13.sp
+                            )
                         }
                     }
                 }
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Btn("关闭", Modifier.width(96.dp), height = 42) { onDismiss() }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (picked.isEmpty()) "未选择" else "已选 ${picked.size} 个",
+                    color = if (picked.isEmpty()) C.T3 else C.Green, fontSize = 11.5.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Btn("取消", Modifier.width(84.dp), height = 42) { onDismiss() }
+                Btn(
+                    "确定",
+                    Modifier.width(96.dp),
+                    primary = true,
+                    height = 42
+                ) { onConfirm(picked.toList()) }
             }
         }
     }

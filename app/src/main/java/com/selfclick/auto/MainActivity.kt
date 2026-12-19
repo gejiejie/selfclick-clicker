@@ -5,7 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,6 +23,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +63,21 @@ class MainActivity : ComponentActivity() {
                 Surface(color = C.Bg) { AppRoot() }
             }
         }
+    }
+
+    /**
+     * v2.18：面板上的 ✕ 是「这会儿不用了」—— 停脚本、面板和球一起收掉。
+     * 回到本界面就把球放回来（只在真的收掉过的时候做一次，避免打扰）。
+     */
+    override fun onResume() {
+        super.onResume()
+        // 点过 ✕ 收掉的面板：回到本界面就放开限制，让球重新出现
+        if (Store.cfg.panelHidden) {
+            Store.cfg.panelHidden = false
+            Store.save()
+        }
+        // 本应用界面里不显示悬浮球/面板（v2.19）：交给 App 的生命周期回调统一处理，
+        // 这里只放开「点过 ✕」的限制
     }
 }
 
@@ -108,7 +128,7 @@ fun AppRoot() {
 
 /** 动作列表摊平后的条目：录制段分隔条 或 动作行 */
 private sealed class LItem {
-    class Div(val at: Long) : LItem()
+    class Div(val at: Long, val key: String) : LItem()
     class Row(val action: Action, val index: Int) : LItem()
 }
 
@@ -122,13 +142,17 @@ private class LPlan(val items: List<LItem>, val rowItemIndex: IntArray, val rowT
 
 private fun planList(acts: List<Action>, rowSlotPx: Float, divSlotPx: Float): LPlan {
     val items = ArrayList<LItem>(acts.size + 4)
+    var group = 0
     var i = 0
     while (i < acts.size) {
         val at = acts[i].recAt
         if (at > 0) {
             var j = i
             while (j + 1 < acts.size && acts[j + 1].recAt == at) j++
-            if (j > i) items.add(LItem.Div(at))
+            // 同一次录制（recAt 相同）如果被拖动拆成了几段，会重复出现同一个 recAt；
+            // 分隔条的 key 必须唯一，否则 LazyColumn 直接抛 IllegalArgumentException 崩掉。
+            if (j > i) items.add(LItem.Div(at, "d${group}-${acts[i].id}"))
+            group++
             for (k in i..j) items.add(LItem.Row(acts[k], k))
             i = j + 1
         } else {
@@ -177,10 +201,14 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
     var renameTxt by remember { mutableStateOf("") }
     var profileMenu by remember { mutableStateOf(false) }
     var undo by remember { mutableStateOf<Undo?>(null) }
-    // 拖动排序：拖动期间不改数据，松手后一次性落位
+    // 拖动排序（v2.26 改成「边走边换位」）：
+    // 老做法是让行跟着手指飘，飘出视口后 LazyColumn 会把它回收，手势被取消 → 出现
+    // 「滑几个突然停住并按落点插入」。现在每跨过半行就直接把数据换位，被拖的行始终在视口里；
+    // 手指贴近上下边缘时由协程滚动，落点每帧重算。
     var dragIndex by remember { mutableIntStateOf(-1) }
-    var dragTarget by remember { mutableIntStateOf(-1) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }   // 手指在 root 里的 y
+    var listTop by remember { mutableFloatStateOf(0f) }
+    val rowTops = remember { mutableStateMapOf<String, Float>() }  // 动作 id → 该行在屏幕上的顶部
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val rowSlotPx = with(density) { (ROW_H + ROW_GAP).toPx() }
@@ -192,7 +220,6 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
 
     // 列表计划：分隔条 + 行，以及每行的顶部偏移
     val plan = planList(p.actions, rowSlotPx, divSlotPx)
-    val topsState = rememberUpdatedState(plan.rowTops)
 
     // 悬浮面板里点某一行「改」→ 面板塞进来一个 id，这里直接把编辑弹窗打开
     val pendingEdit by Nav.pendingEdit.collectAsState()
@@ -224,6 +251,54 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
             (if (!accOK || !overlayOK) 1 else 0) +
             (if (showParams) 1 else 0) +
             (if (!showActions) 1 else 0)
+
+    // 手指现在压在哪一条上（按屏幕真实坐标找最近的行），找到就立刻换位
+    val planRef = rememberUpdatedState(plan)
+    val moveDragTo: (Float) -> Unit = { y ->
+        val idx = dragIndex
+        if (idx >= 0) {
+            val acts = Store.cfg.current.actions
+            val items = planRef.value.items
+            var bestAction = -1
+            var bestD = Float.MAX_VALUE
+            for (info in listState.layoutInfo.visibleItemsInfo) {
+                val entry = items.getOrNull(info.index - rowsStart)
+                if (entry !is LItem.Row) continue
+                val cy = listTop + info.offset + info.size / 2f
+                val d = abs(cy - y)
+                if (d < bestD) { bestD = d; bestAction = entry.index }
+            }
+            if (bestAction in acts.indices && bestAction != idx && idx in acts.indices) {
+                acts.add(bestAction, acts.removeAt(idx))
+                dragIndex = bestAction
+                U.vibrate(6)
+                Store.save()
+                bump()
+            }
+        }
+    }
+    val moveRef = rememberUpdatedState(moveDragTo)
+
+    // 手指压在上下边缘时自动滚动。行始终在视口里，所以不会再被回收、手势不会被取消。
+    LaunchedEffect(dragIndex) {
+        if (dragIndex < 0) return@LaunchedEffect
+        val zone = with(density) { 72.dp.toPx() }
+        while (true) {
+            withFrameNanos { }
+            if (dragIndex < 0) break
+            val li = listState.layoutInfo
+            val top = listTop + li.viewportStartOffset
+            val bottom = listTop + li.viewportEndOffset
+            val dy = when {
+                dragY < top + zone && listState.canScrollBackward -> -16f
+                dragY > bottom - zone && listState.canScrollForward -> 16f
+                else -> 0f
+            }
+            if (dy == 0f) continue
+            // 一次别滚太多，否则手指压着的行会被甩过去好几格
+            if (listState.scrollBy(dy) != 0f) moveRef.value(dragY)
+        }
+    }
 
     // 运行中自动滚到当前那条（已经可见就不打扰用户）
     LaunchedEffect(running, activeIdx, showActions) {
@@ -275,7 +350,9 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    // 拖拽落点按屏幕坐标算，得知道列表在屏幕上的顶部位置
+                    .onGloballyPositioned { listTop = it.positionInRoot().y },
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 24.dp)
             ) {
             item {
@@ -322,7 +399,7 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
                             Text(
                                 "$nEnabled 个动作" +
                                         (if (p.loopCount == 0) " · 无限循环" else " · 循环 ${p.loopCount} 次") +
-                                        (if (p.pkgFilter.isNotBlank()) " · 绑定${Engine.appLabel(p.pkgFilter)}" else ""),
+                                        (if (p.boundPkgs.isNotEmpty()) " · 绑定${Engine.boundLabel(p)}" else ""),
                                 color = C.T3, fontSize = 11.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                             )
@@ -357,33 +434,14 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
                         )
                         Text("$count 次", color = C.T2, fontSize = 13.sp)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Btn(
-                            if (!running) "▶ 开始" else if (paused) "▶ 继续" else "Ⅱ 暂停",
-                            Modifier.weight(1.3f),
-                            primary = !running || paused,
-                            height = 48
-                        ) {
-                            if (!running) {
-                                if (!U.accessibilityOn()) {
-                                    U.toast("请先开启无障碍服务")
-                                    U.openAccessibility()
-                                } else if (Store.cfg.current.actions.none { it.enabled }) {
-                                    U.toast("先添加至少一个动作")
-                                } else Engine.startScript(Store.cfg.current)
-                            } else Engine.togglePause()
-                        }
-                        Btn("■ 停止", Modifier.weight(1f), danger = true, enabled = running, height = 48) {
-                            Engine.stop("已停止")
-                        }
-                        Btn("面板", Modifier.weight(0.8f), height = 48) {
-                            if (!U.overlayOn()) {
-                                U.toast("请先授予悬浮窗权限")
-                                U.openOverlay()
-                            } else OverlayService.show(ctx)
-                        }
-                    }
+                    Spacer(Modifier.height(10.dp))
+                    // v2.18：主界面不再放「开始 / 停止 / 面板」——在自己界面上开脚本等于点自己，
+                    // 开关统一交给悬浮球（单击开/停，长按开面板）。这里只留一句说明。
+                    Text(
+                        if (running) "脚本正在跑，切到目标应用就能看到悬浮球：单击停止，长按开面板"
+                        else "不在本界面启动：切到要操作的 App，点悬浮球开始；长按球开面板",
+                        color = C.T3, fontSize = 11.5.sp, lineHeight = 16.sp
+                    )
                 }
             }
 
@@ -394,6 +452,10 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
                         Text("还差一步就能用了", color = C.Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(4.dp))
                         if (!accOK) Text("① 无障碍服务：执行点击/滑动必需", color = C.T2, fontSize = 11.5.sp)
+                        if (!accOK) Text(
+                            "点下面的按钮会跳到系统无障碍页，列表里找「轻点助手」这一行，打开开关再回来。",
+                            color = C.T3, fontSize = 11.sp, lineHeight = 15.sp
+                        )
                         if (!overlayOK) Text("② 悬浮窗权限：显示控制面板 / 屏幕编号点必需", color = C.T2, fontSize = 11.5.sp)
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -495,13 +557,16 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
                             )
                             AType.SWIPE -> Action(AType.SWIPE, 0.5f, 0.72f, 0.5f, 0.32f, duration = 300)
                             AType.WAIT -> Action(AType.WAIT, duration = 1000)
-                            AType.FIND -> Action(AType.FIND, sim = 85, waitMs = 4000)
+                            // v2.29：锚点会在框选模板时自动记下；多命中默认点离锚点最近的那处（分屏不点错边）
+                            AType.FIND -> Action(AType.FIND, sim = 85, waitMs = 4000, pickMode = 3)
                             AType.COLOR -> Action(
                                 AType.COLOR, 0.5f, 0.5f,
                                 colorVal = 0xFFEF4444.toInt(), tolerance = 24, area = 12
                             )
                             AType.TEXT -> Action(AType.TEXT, text = "")
                             AType.NODE -> Action(AType.NODE, text = "", waitMs = 4000)
+                            // v2.28：找文字默认「离锚点最近的」（OCR 无相似度，默认 0 号其实等于「最靠上的」）
+                            AType.FIND_TEXT -> Action(AType.FIND_TEXT, text = "", waitMs = 4000, pickMode = 3)
                         }
                         p2.actions.add(na)
                         Store.save()
@@ -556,7 +621,7 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
             if (showActions) {
                 plan.items.forEach { entry ->
                     when (entry) {
-                        is LItem.Div -> item(key = "d-${entry.at}") {
+                        is LItem.Div -> item(key = entry.key) {
                             Row(
                                 Modifier.fillMaxWidth().padding(top = ROW_GAP).height(DIV_H),
                                 verticalAlignment = Alignment.CenterVertically
@@ -574,53 +639,39 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
                             val a = entry.action
                             val i = entry.index
                             val dragging = dragIndex == i
-                            val hint = dragIndex >= 0 && dragTarget == i && dragTarget != dragIndex
                             item(key = "a-${a.id}") {
                                 Box(
                                     Modifier
                                         .padding(top = ROW_GAP)
                                         .height(ROW_H)
                                         .zIndex(if (dragging) 8f else 0f)
-                                        .graphicsLayer { translationY = if (dragging) dragOffset else 0f }
+                                        .onGloballyPositioned { rowTops[a.id] = it.positionInRoot().y }
                                         .pointerInput(a.id) {
                                             detectDragGesturesAfterLongPress(
-                                                onDragStart = {
-                                                    dragIndex = i
-                                                    dragTarget = i
-                                                    dragOffset = 0f
-                                                    U.vibrate(16)
+                                                onDragStart = { off ->
+                                                    // 每次起手现查下标：列表可能已经被拖过一次，
+                                                    // 闭包里记住的旧 i 会指错行
+                                                    val idx = Store.cfg.current.actions.indexOf(a)
+                                                    if (idx >= 0) {
+                                                        dragIndex = idx
+                                                        dragY = (rowTops[a.id] ?: 0f) + off.y
+                                                        U.vibrate(16)
+                                                    }
                                                 },
                                                 onDrag = { change, delta ->
                                                     change.consume()
-                                                    dragOffset += delta.y
-                                                    val tops = topsState.value
-                                                    if (dragIndex in tops.indices) {
-                                                        val cur = tops[dragIndex] + rowSlotPx / 2f + dragOffset
-                                                        var best = dragIndex
-                                                        var bestD = Float.MAX_VALUE
-                                                        for (k in tops.indices) {
-                                                            val d = abs(tops[k] + rowSlotPx / 2f - cur)
-                                                            if (d < bestD) { bestD = d; best = k }
-                                                        }
-                                                        if (best != dragTarget) {
-                                                            dragTarget = best
-                                                            U.vibrate(6)
-                                                        }
-                                                    }
+                                                    dragY += delta.y
+                                                    moveRef.value(dragY)
                                                 },
                                                 onDragEnd = {
-                                                    val from = dragIndex
-                                                    val to = dragTarget
-                                                    if (from >= 0 && to >= 0 && to != from && from < p.actions.size) {
-                                                        val moved = p.actions.removeAt(from)
-                                                        p.actions.add(to, moved)
-                                                        Store.save()
-                                                    }
-                                                    dragIndex = -1; dragTarget = -1; dragOffset = 0f
+                                                    // 换位在拖动过程中已经写进数据了，这里只收尾
+                                                    dragIndex = -1
+                                                    runCatching { Store.save() }
                                                     bump()
                                                 },
                                                 onDragCancel = {
-                                                    dragIndex = -1; dragTarget = -1; dragOffset = 0f
+                                                    dragIndex = -1
+                                                    runCatching { Store.save() }
                                                     bump()
                                                 }
                                             )
@@ -628,7 +679,7 @@ fun ScriptTab(rev: Int, bump: () -> Unit, onSettings: () -> Unit) {
                                 ) {
                                     ActionRow(
                                         index = i, action = a, rev = rev,
-                                        highlight = hint, dragging = dragging,
+                                        highlight = dragging, dragging = dragging,
                                         isCurrent = running && activeIdx == i,
                                         onEdit = { editing = a },
                                         onDelete = { doDelete(a) },
@@ -927,33 +978,10 @@ private fun ActionRow(
             Text("修改", color = Color(0xFF93C5FD), fontSize = 11.sp)
         }
         Spacer(Modifier.width(6.dp))
-        SmallBtn("▶") { Engine.testOne(p, action) }
-        Spacer(Modifier.width(6.dp))
         Box {
             SmallBtn("⋮") { menu = true }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 val acts = Store.cfg.current.actions
-                DropdownMenuItem(text = { Text("从这条开始跑", fontSize = 13.sp) }, onClick = {
-                    menu = false
-                    val idx = acts.indexOf(action)
-                    if (idx >= 0) {
-                        if (!U.accessibilityOn()) { U.toast("请先开启无障碍服务"); U.openAccessibility() }
-                        else Engine.startFrom(Store.cfg.current, idx)
-                    }
-                })
-                DropdownMenuItem(text = { Text("试运行一次", fontSize = 13.sp) }, onClick = {
-                    menu = false; Engine.testOne(p, action)
-                })
-                DropdownMenuItem(text = { Text("上移", fontSize = 13.sp) }, onClick = {
-                    menu = false
-                    val idx = acts.indexOf(action)
-                    if (idx > 0) { acts.removeAt(idx); acts.add(idx - 1, action); Store.save(); bump() }
-                })
-                DropdownMenuItem(text = { Text("下移", fontSize = 13.sp) }, onClick = {
-                    menu = false
-                    val idx = acts.indexOf(action)
-                    if (idx >= 0 && idx < acts.size - 1) { acts.removeAt(idx); acts.add(idx + 1, action); Store.save(); bump() }
-                })
                 DropdownMenuItem(text = { Text("复制一份", fontSize = 13.sp) }, onClick = {
                     menu = false
                     val idx = acts.indexOf(action)
@@ -977,7 +1005,12 @@ private fun ActionRow(
 fun actionSummary(a: Action, p: Profile): String {
     val w = if (a.delay >= 0) "↓${a.delay}ms" else "↓${p.interval}ms·默认"
     val rep = if (a.repeat > 1) " · ×${a.repeat}" else ""
-    return when (a.type) {
+    val cond = if (a.condText.isBlank()) "" else " · ⚑${if (a.condNegate) "无" else ""}「${a.condText.take(8)}」" + when (a.condAct) {
+        1 -> "→第${a.condGoto}步"
+        2 -> "→停"
+        else -> "→跳过"
+    }
+    val s = when (a.type) {
         AType.SWIPE -> "$w · (${pct(a.x)},${pct(a.y)})→(${pct(a.x2)},${pct(a.y2)}) · ${a.duration}ms$rep"
         AType.TEXT -> "$w · 「${a.text.ifBlank { "未填写" }}」$rep"
         AType.WAIT -> "等 ${a.duration}ms$rep"
@@ -988,17 +1021,42 @@ fun actionSummary(a: Action, p: Profile): String {
         AType.COLOR -> "$w · 找色 ${String.format("#%06X", a.colorVal and 0xFFFFFF)} · 容差${a.tolerance}" +
                 if (a.waitMs > 0) " · 上限${a.waitMs}ms" else ""
         AType.NODE -> "$w · 控件「${a.text.ifBlank { "未填写" }}」${if (a.nodeExact) "·完全一致" else ""}$rep"
+        AType.FIND_TEXT -> if (a.text.isBlank()) "未填文字 · 点这行写上要点的字"
+        else "$w · 找字「${a.text.take(12)}」${if (a.waitMs > 0) " · 上限${a.waitMs}ms" else " · 只找一次"}$rep"
         else -> "$w · (${pct(a.x)},${pct(a.y)}) · ${a.duration}ms$rep"
     }
+    return s + cond
 }
 
 fun pct(f: Float) = "${(f * 100).toInt()}%"
 
 /**
- * 快捷添加卡。位置：动作列表标题栏下方、动作列表详情上方。
- * 三种最常用的动作放最显眼的位置；次要类型铺成两行网格（全部可见，不用横向滑），
- * 最下面是保存方案（可命名）和新建方案。
+ * 快捷添加卡（v2.18 重排）。
+ *
+ * 用户的原话：「不用收起来，录制最大，然后设计两排，一排稍大，一排稍小，
+ * 可以移动位置，让用户自己选择哪个大哪个小。」
+ *
+ * 所以：第一排是大按钮（默认 3 个），第二排起是小按钮；**长按任意一个**弹出菜单，
+ * 可以把它放大 / 缩小 / 前移 / 后移，顺序和大小都存进 Config（quickOrder / quickBig），
+ * 下次打开还是你排的样子。全部平铺，不折叠、不多点一次。
  */
+private val QUICK_ALL = listOf(
+    "REC" to "● 录制",
+    "PICK" to "⊕ 取点",
+    "TAP" to "＋ 点击",
+    "RAPID" to "＋ 连点",
+    "DOUBLE" to "＋ 双击",
+    "LONG" to "＋ 长按",
+    "SWIPE" to "＋ 滑动",
+    "FIND" to "＋ 找图",
+    "FIND_TEXT" to "＋ 找字",
+    "NODE" to "＋ 找控件",
+    "COLOR" to "＋ 找色",
+    "TEXT" to "＋ 文字",
+    "WAIT" to "＋ 等待"
+)
+private val QUICK_DEFAULT_ORDER = QUICK_ALL.map { it.first }.joinToString(",")
+
 @Composable
 private fun QuickAddCard(
     onAdd: (AType) -> Unit,
@@ -1007,28 +1065,111 @@ private fun QuickAddCard(
     onSaveName: () -> Unit,
     onNewProfile: () -> Unit
 ) {
+    val cfg = Store.cfg
+    // 解析顺序：存过的顺序在前，新加的按键自动接到末尾（老配置也能用）
+    val known = QUICK_ALL.map { it.first }
+    val saved = cfg.quickOrder.split(",").map { it.trim() }.filter { it.isNotEmpty() && it in known }
+    val order = (saved + known.filter { it !in saved }).distinct()
+    val bigCount = cfg.quickBig.coerceIn(1, 5).coerceAtMost(order.size)
+    // ---- 拖拽换位（v2.19）----
+    // 长按任意按钮开始拖，松手时看落在谁身上：两个键互换位置（大/小由所在排决定），
+    // 所以「小的拖到大的」= 一起换，各自变大变小；大排/小排的数量不变。
+    var dragKey by remember { mutableStateOf<String?>(null) }
+    var dragOff by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var dragFrom by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val slots = remember { mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
+
+    fun endDrag() {
+        val key = dragKey
+        val from = dragFrom
+        if (key != null && from != null) {
+            val drop = androidx.compose.ui.geometry.Offset(
+                from.center.x + dragOff.x, from.center.y + dragOff.y
+            )
+            val target = slots.entries
+                .filter { it.key != key }
+                .minByOrNull { (_, r) -> (r.center - drop).getDistance() }
+            if (target != null &&
+                (target.value.contains(drop) || (target.value.center - drop).getDistance() < target.value.width)
+            ) {
+                val list = order.toMutableList()
+                val i = list.indexOf(key)
+                val j = list.indexOf(target.key)
+                if (i >= 0 && j >= 0 && i != j) {
+                    list[i] = target.key
+                    list[j] = key
+                    // 只是互换位置，大排数量不变（大小由「在第几个」决定）
+                    cfg.quickOrder = list.joinToString(",")
+                    cfg.quickBig = bigCount.coerceIn(1, list.size.coerceAtLeast(1))
+                    Store.save()
+                }
+            }
+        }
+        dragKey = null
+        dragOff = androidx.compose.ui.geometry.Offset.Zero
+        dragFrom = null
+    }
+
+    fun commit(list: List<String>, big: Int) {
+        cfg.quickOrder = list.joinToString(",")
+        cfg.quickBig = big.coerceIn(1, list.size.coerceAtLeast(1))
+        Store.save()
+    }
+
+    fun label(key: String) = QUICK_ALL.first { it.first == key }.second
+    fun fire(key: String) {
+        when (key) {
+            "REC" -> onRecord()
+            "PICK" -> onPickPoint()
+            else -> onAdd(AType.valueOf(key))
+        }
+    }
+
     Panel(padding = 12) {
+        // ---- 第一排：大按钮 ----
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickAddBtn("＋ 点击", "在屏幕任意位置点一下", Modifier.weight(1f)) { onAdd(AType.TAP) }
-            QuickAddBtn("＋ 连点", "同一位置连点 N 下", Modifier.weight(1f)) { onAdd(AType.RAPID) }
-            QuickAddBtn("＋ 滑动", "从 A 滑到 B", Modifier.weight(1f)) { onAdd(AType.SWIPE) }
+            order.take(bigCount).forEach { key ->
+                QuickKey(
+                    key, label(key), true, Modifier.weight(1f),
+                    dragKey = dragKey, dragOff = dragOff,
+                    onRect = { slots[key] = it },
+                    onClick = { fire(key) },
+                    onDragStart = { dragKey = key; dragFrom = slots[key]; dragOff = androidx.compose.ui.geometry.Offset.Zero },
+                    onDrag = { dragOff += it },
+                    onDragEnd = { endDrag() }
+                )
+            }
+        }
+        // ---- 第二排起：小按钮（5 个一行）----
+        val small = order.drop(bigCount)
+        if (small.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            small.chunked(5).forEachIndexed { rowIdx, chunk ->
+                if (rowIdx > 0) Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    chunk.forEach { key ->
+                        QuickKey(
+                            key, label(key), false, Modifier.weight(1f),
+                            dragKey = dragKey, dragOff = dragOff,
+                            onRect = { slots[key] = it },
+                            onClick = { fire(key) },
+                            onDragStart = { dragKey = key; dragFrom = slots[key]; dragOff = androidx.compose.ui.geometry.Offset.Zero },
+                            onDrag = { dragOff += it },
+                            onDragEnd = { endDrag() }
+                        )
+                    }
+                    // 补齐空位，免得最后一排被拉宽
+                    repeat(5 - chunk.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
-        // 两行铺满：录制 / 取点排最前，其余按使用频率
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            GridChip("● 录制", true, Modifier.weight(1f)) { onRecord() }
-            GridChip("⊕ 取点", false, Modifier.weight(1f)) { onPickPoint() }
-            GridChip("＋ 双击", false, Modifier.weight(1f)) { onAdd(AType.DOUBLE) }
-            GridChip("＋ 长按", false, Modifier.weight(1f)) { onAdd(AType.LONG) }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            GridChip("＋ 找图", false, Modifier.weight(1f)) { onAdd(AType.FIND) }
-            GridChip("＋ 找控件", false, Modifier.weight(1f)) { onAdd(AType.NODE) }
-            GridChip("＋ 找色", false, Modifier.weight(1f)) { onAdd(AType.COLOR) }
-            GridChip("＋ 文字", false, Modifier.weight(1f)) { onAdd(AType.TEXT) }
-            GridChip("＋ 等待", false, Modifier.weight(1f)) { onAdd(AType.WAIT) }
-        }
+        Text(
+            if (dragKey != null) "松手放到另一个按键上 · 两个按键会互换位置（大变小、小变大）"
+            else "长按任意按钮拖动：拖到谁身上就跟谁换位置，小的拖到大的就一起变大",
+            color = if (dragKey != null) C.Accent else C.T3, fontSize = 10.5.sp, lineHeight = 14.sp
+        )
+
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn("保存方案并命名", Modifier.weight(1f), height = 42) { onSaveName() }
@@ -1042,24 +1183,57 @@ private fun QuickAddCard(
     }
 }
 
-/** 网格用的小胶囊：比 Chip 矮一点，四个并排也放得下 */
+/** 一个快捷按键：大/小两种高度；点一下加动作，长按开始拖，拖到别人身上互换位置 */
 @Composable
-private fun GridChip(text: String, accent: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun QuickKey(
+    key: String,
+    text: String,
+    big: Boolean,
+    modifier: Modifier = Modifier,
+    dragKey: String? = null,
+    dragOff: androidx.compose.ui.geometry.Offset = androidx.compose.ui.geometry.Offset.Zero,
+    onRect: (androidx.compose.ui.geometry.Rect) -> Unit = {},
+    onClick: () -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (androidx.compose.ui.geometry.Offset) -> Unit,
+    onDragEnd: () -> Unit
+) {
+    val dragging = dragKey == key
     Box(
         modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (accent) C.AccentSoft else C.S2)
-            .clickable { onClick() },
+            .offset {
+                if (dragging) androidx.compose.ui.unit.IntOffset(
+                    dragOff.x.toInt(), dragOff.y.toInt()
+                ) else androidx.compose.ui.unit.IntOffset.Zero
+            }
+            .zIndex(if (dragging) 1f else 0f)
+            .height(if (big) 54.dp else 34.dp)
+            .clip(RoundedCornerShape(if (big) 14.dp else 10.dp))
+            .background(if (key == "REC") C.AccentSoft else C.S2)
+            .onGloballyPositioned { onRect(it.boundsInRoot()) }
+            .pointerInput(key, big) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { onDragStart() },
+                    onDrag = { change, delta -> change.consume(); onDrag(delta) },
+                    onDragEnd = { onDragEnd() },
+                    onDragCancel = { onDragEnd() }
+                )
+            }
+            .pointerInput(key, big) { detectTapGestures { onClick() } },
         contentAlignment = Alignment.Center
     ) {
         Text(
             text,
-            color = if (accent) Color(0xFF93C5FD) else C.T2,
-            fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            color = if (key == "REC") Color(0xFF93C5FD) else C.T2,
+            fontSize = if (big) 14.sp else 11.5.sp,
+            fontWeight = if (big) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
         )
     }
 }
+
+/** 长按菜单：v2.19 起由拖拽换位取代，函数留空壳只为减少一次大改（没人调用） */
+
 
 @Composable
 private fun QuickAddBtn(text: String, sub: String, modifier: Modifier = Modifier, onClick: () -> Unit) {

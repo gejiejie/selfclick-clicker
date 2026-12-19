@@ -30,6 +30,8 @@ class ClickService : AccessibilityService() {
         inst = this
         Engine.onServiceReady()
         Store.notifyChanged("a11y")
+        // v2.28：启动就把 OCR 识别器摸一次，避免第一次「找文字」多等约 1 秒
+        runCatching { Thread { Ocr.warm() }.start() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -247,6 +249,26 @@ class ClickService : AccessibilityService() {
 
     fun foregroundPackage(): String = rootInActiveWindow?.packageName?.toString() ?: ""
 
+    /**
+     * 当前屏幕上**可见**的窗口包名集合。
+     *
+     * 分屏时 rootInActiveWindow 只给焦点那一半，另一半读不到，
+     * 所以这里把所有可见窗口的 root 包名都收进来，绑定门禁才能认第二个 App。
+     */
+    fun foregroundPackages(): Set<String> {
+        val out = LinkedHashSet<String>()
+        runCatching {
+            windows.forEach { w ->
+                // windows 里只会给当前屏幕上存在的窗口，取得到 root 的才算数
+                w.root?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+            }
+        }
+        runCatching {
+            rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+        }
+        return out
+    }
+
     fun screenTexts(): String {
         val sb = StringBuilder()
         runCatching {
@@ -258,6 +280,24 @@ class ClickService : AccessibilityService() {
                     w.root?.let { collectText(it, sb, 0) }
                 }
             }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * 用户**正在看的那一屏**的文字。
+     *
+     * 和 [screenTexts] 的区别：这里只取焦点窗口，而且跳过我们自己的窗口。
+     * `windows` 里会同时挂着刚切走还没销毁的 App、以及我们自己的悬浮面板，
+     * 用它们判「页面上有没有某段文字」会误判 —— 明明在桌面却因为 Clock 残留窗口命中「Alarm」。
+     * 所以条件类判断（方案级条件、动作级条件）一律走这个；找控件等仍用 [screenTexts]。
+     */
+    fun screenTextsFocused(): String {
+        val sb = StringBuilder()
+        runCatching {
+            val root = rootInActiveWindow ?: return ""
+            if (root.packageName?.toString() == packageName) return ""
+            collectText(root, sb, 0)
         }
         return sb.toString()
     }

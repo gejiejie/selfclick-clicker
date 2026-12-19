@@ -241,7 +241,7 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_btn_ghost"
                 android:gravity="center"
-                android:text="▣ 取样"
+                android:text="▣ 点图"
                 android:textColor="#FFE2E8F0"
                 android:textSize="10.5sp" />
 

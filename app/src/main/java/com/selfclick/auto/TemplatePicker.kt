@@ -36,7 +36,8 @@ class TemplatePicker(
     private val bmp: Bitmap,
     /** true = 取色，false = 框选模板 */
     private val colorMode: Boolean,
-    private val onCrop: (Bitmap) -> Unit = {},
+    /** v2.27：把裁切框（位图坐标）一起回传，调用方好把中心写成锚点 */
+    private val onCrop: (Bitmap, android.graphics.Rect) -> Unit = { _, _ -> },
     private val onColor: (Int, Int, Int) -> Unit = { _, _, _ -> },
     private val onCancel: () -> Unit = {}
 ) {
@@ -85,7 +86,7 @@ class TemplatePicker(
             setTextColor(0xCCFFFFFF.toInt())
             textSize = 10.5f
             gravity = Gravity.CENTER
-            text = if (colorMode) "点一下要取色的地方" else "点一下自动吸附控件 · 也可以按住拖一块"
+            text = if (colorMode) "点一下要取色的地方" else "点一下框一块 · 也可以按住拖（游戏里没有控件时点一下会框默认大小）"
         }
         info = TextView(ctx).apply {
             setTextColor(0xFF93C5FD.toInt())
@@ -231,14 +232,28 @@ class TemplatePicker(
                 } else if (!moved) {
                     // 轻点 = 自动吸附到手指下面那个控件的边界。比用手指拖准得多，
                     // 拿到的是控件真实 bounds，模板也不会小到容易误匹配。
-                    val snap = ClickService.inst?.nodeBoundsAt(e.rawX.toInt(), e.rawY.toInt())
-                    if (snap != null && snap.width() >= 8 && snap.height() >= 8) {
+                    val snap0 = ClickService.inst?.nodeBoundsAt(e.rawX.toInt(), e.rawY.toInt())
+                    // 容器的 bounds 常常是整块列表/整屏（点桌面空白就吸到 1079×2138），
+                    // 当模板完全没法用 → 这种「吸附」不要，退回默认大小的框。
+                    val snap = snap0?.takeIf {
+                        it.width() >= 8 && it.height() >= 8 &&
+                                it.width() <= bmp.width * 0.8f && it.height() <= bmp.height * 0.5f &&
+                                it.width().toLong() * it.height() <= bmp.width.toLong() * bmp.height * 0.25
+                    }
+                    if (snap != null) {
                         sel.setRectScreen(snap)
-                        sel.endDrag(lx, ly)
+                        // v2.29 修：原来这里调 endDrag(lx,ly)，mode=0 会把刚吸附好的框
+                        // 按「起点→抬手点」重算成几像素的小框再清空 —— 单点吸附其实一直没生效。
+                        sel.finishTouch()
                         U.toast("已吸附到控件 ${snap.width()}×${snap.height()}")
                     } else {
-                        sel.endDrag(lx, ly)
-                        U.toast("这个位置没有控件，按住拖一块吧")
+                        // v2.29：游戏/自绘界面没有无障碍控件节点，原来单点只弹一句 toast、
+                        // 什么都不框，用户只能猜「要按住拖」。现在以手指为中心直接框默认大小，
+                        // 拖四角还能微调，点图变成真正的一下点选。
+                        val side = min(bmp.width, bmp.height) * 0.18f
+                        sel.setSquareAround(lx, ly, side)
+                        sel.finishTouch()
+                        U.toast("已框选一块，拖四角可调整大小")
                     }
                     refreshInfo()
                 } else {
@@ -285,14 +300,26 @@ class TemplatePicker(
             onColor(c, pickedX, pickedY)
             return
         }
-        val r = sel.cropRect()
-        if (r == null || r.width() < 24 || r.height() < 24) {
+        val r0 = sel.cropRect()
+        if (r0 == null || r0.width() < 24 || r0.height() < 24) {
             U.toast("框太小了（至少 24×24）：小模板几乎必然误匹配")
             return
         }
+        // v2.27：裁剪框向外对齐到 4 的倍数。
+        // 找图会先把画面做 4 倍「块平均」降采样；如果模板的起点不是 4 的倍数，
+        // 两边网格就错开半个像素，自匹配只有 0.93（实测 91.3%），高纹理画面直接掉到阈值以下。
+        // 对齐后同一张图自匹配稳定 100%。
+        val l = (r0.left / 4) * 4
+        val t = (r0.top / 4) * 4
+        val rr = ((r0.right + 3) / 4) * 4
+        val bb = ((r0.bottom + 3) / 4) * 4
+        val r = android.graphics.Rect(
+            l.coerceAtLeast(0), t.coerceAtLeast(0),
+            rr.coerceAtMost(bmp.width), bb.coerceAtMost(bmp.height)
+        )
         val crop = runCatching { Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height()) }.getOrNull()
         close()
-        if (crop == null) U.toast("裁剪失败，重试一次") else onCrop(crop)
+        if (crop == null) U.toast("裁剪失败，重试一次") else onCrop(crop, r)
     }
 
     private fun close() {
@@ -480,6 +507,29 @@ class TemplatePicker(
             dragging = false
             touching = false
             if (rect.width() < 8f || rect.height() < 8f) rect.setEmpty()
+            invalidate()
+        }
+
+        /** 结束触摸但不动已经设好的框（单点吸附 / 单点默认框用） */
+        fun finishTouch() {
+            dragging = false
+            touching = false
+            invalidate()
+        }
+
+        /**
+         * 以视图坐标 (vx,vy) 为中心框一块正方形，边长按位图像素给（sideBmp），
+         * 自动收在画面范围内。给「点一下没命中控件」的默认框用。
+         */
+        fun setSquareAround(vx: Float, vy: Float, sideBmp: Float) {
+            if (scale <= 0f) return
+            val imgW = bmp.width * scale
+            val imgH = bmp.height * scale
+            val side = min(sideBmp * scale, min(imgW, imgH)).coerceAtLeast(U.dp(24).toFloat())
+            val half = side / 2f
+            val l = (vx - half).coerceIn(ox, (ox + imgW - side).coerceAtLeast(ox))
+            val t = (vy - half).coerceIn(oy, (oy + imgH - side).coerceAtLeast(oy))
+            rect.set(l, t, l + side, t + side)
             invalidate()
         }
 

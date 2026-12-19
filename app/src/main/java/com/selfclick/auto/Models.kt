@@ -3,6 +3,7 @@ package com.selfclick.auto
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import kotlin.math.roundToInt
 
 enum class AType(val label: String, val short: String) {
     TAP("点击", "点击"),
@@ -14,7 +15,9 @@ enum class AType(val label: String, val short: String) {
     COLOR("找色点击", "找色"),
     TEXT("文字输入", "文字"),
     WAIT("等待", "等待"),
-    NODE("找控件点击", "控件")
+    NODE("找控件点击", "控件"),
+    /** v2.27：按屏幕上的**文字**找位置并点击（端侧 OCR，游戏/抖音这类自绘界面只能用它） */
+    FIND_TEXT("找文字点击", "找字")
 }
 
 /** 动作坐标统一用 0~1 的比例，换分辨率/换手机自动适配。 */
@@ -44,6 +47,8 @@ class Action(
     var waitMs: Int = 4000,
     /** 找图：一直找不到时是否停止脚本（false = 跳过这步继续） */
     var stopIfMiss: Boolean = false,
+    /** 找图/找文字：锚点附近搜索半径（占屏幕宽度的百分比，以本动作的点为中心）；0 按 20 处理 */
+    var findRadius: Int = 20,
     /** 找色：目标颜色 ARGB */
     var colorVal: Int = 0,
     /** 找色：容差（每个通道允许的差值，0~120） */
@@ -55,24 +60,46 @@ class Action(
     /** 同一次录制的时间戳（分组用，0 = 不分组）；同值且 ≥2 条的动作前面会有一条分隔条 */
     var recAt: Long = 0L,
     /** 找控件：true = 文字必须完全一样，false = 包含就行 */
-    var nodeExact: Boolean = false
+    var nodeExact: Boolean = false,
+    /** 条件分支（v2.18）：屏幕上出现这段文字时改走别的流程，空 = 不判断 */
+    var condText: String = "",
+    /** true = 「没有这段文字」才算条件成立 */
+    var condNegate: Boolean = false,
+    /** 条件最多等多久（ms），0 = 到这一步只看一眼，不等待 */
+    var condWait: Int = 0,
+    /** 条件成立后：0 = 跳过本步，1 = 跳到第 N 步，2 = 停止脚本 */
+    var condAct: Int = 0,
+    /** 跳转目标（1 = 第 1 步） */
+    var condGoto: Int = 1,
+    /**
+     * 找图 / 找文字：搜索区域（v2.27）
+     * 0 = 整屏；1 = 上半屏；2 = 下半屏；3 = 以本动作的点为中心、半径 [findRadius]%
+     */
+    var regionMode: Int = 0,
+    /**
+     * 找图 / 找文字：多处命中时点哪一个（v2.27）
+     * 0 = 最像的；1 = 最靠上的；2 = 最靠下的；3 = 离本动作的点最近的
+     */
+    var pickMode: Int = 0
 ) {
     /** 仅用于列表稳定排序，不落盘 */
     val id: String = UUID.randomUUID().toString()
 
-    fun pxX(w: Int) = (x * w).toInt()
-    fun pxY(h: Int) = (y * h).toInt()
-    fun pxX2(w: Int) = (x2 * w).toInt()
-    fun pxY2(h: Int) = (y2 * h).toInt()
+    // 四舍五入到最近像素，避免 toInt 总往左上截断带来的系统性半格偏差。
+    fun pxX(w: Int) = (x * w).roundToInt()
+    fun pxY(h: Int) = (y * h).roundToInt()
+    fun pxX2(w: Int) = (x2 * w).roundToInt()
+    fun pxY2(h: Int) = (y2 * h).roundToInt()
 
     fun clone(): Action = Action(
         type, x, y, x2, y2, duration, delay, text, enabled, repeat, rapidGap,
-        tpl, sim, waitMs, stopIfMiss, colorVal, tolerance, area, rec, recAt, nodeExact
+        tpl, sim, waitMs, stopIfMiss, findRadius, colorVal, tolerance, area, rec, recAt, nodeExact,
+        condText, condNegate, condWait, condAct, condGoto, regionMode, pickMode
     )
 
     /** 这条动作在屏幕上有没有「点」可标 */
     fun hasPoint(): Boolean = when (type) {
-        AType.WAIT, AType.TEXT, AType.NODE -> false
+        AType.WAIT, AType.TEXT, AType.NODE, AType.FIND_TEXT -> false
         else -> true
     }
 
@@ -85,9 +112,16 @@ class Action(
         put("rp", repeat); put("rg", rapidGap)
         put("tp", tpl); put("sml", sim); put("wm", waitMs); put("sif", stopIfMiss)
         put("cv", colorVal); put("ctol", tolerance); put("ar", area)
+        if ((type == AType.FIND || type == AType.FIND_TEXT) && findRadius != 20) put("far", findRadius)
+        if (regionMode > 0) put("rgm", regionMode)
+        if (pickMode > 0) put("pkm", pickMode)
         if (rec) put("rec", true)
         if (recAt > 0) put("ra", recAt)
         if (nodeExact) put("nex", true)
+        if (condText.isNotBlank()) {
+            put("ckt", condText); put("ckn", condNegate)
+            put("ckw", condWait); put("cka", condAct); put("ckg", condGoto)
+        }
     }
 
     companion object {
@@ -107,12 +141,20 @@ class Action(
             sim = j.optInt("sml", 85),
             waitMs = j.optInt("wm", 4000),
             stopIfMiss = j.optBoolean("sif", false),
+            findRadius = j.optInt("far", 20),
             colorVal = j.optInt("cv", 0),
             tolerance = j.optInt("ctol", 24),
             area = j.optInt("ar", 12),
             rec = j.optBoolean("rec", false),
             recAt = j.optLong("ra", 0L),
-            nodeExact = j.optBoolean("nex", false)
+            nodeExact = j.optBoolean("nex", false),
+            condText = j.optString("ckt", ""),
+            condNegate = j.optBoolean("ckn", false),
+            condWait = j.optInt("ckw", 0),
+            condAct = j.optInt("cka", 0),
+            condGoto = j.optInt("ckg", 1),
+            regionMode = j.optInt("rgm", 0),
+            pickMode = j.optInt("pkm", 0)
         )
     }
 }
@@ -127,7 +169,11 @@ class Profile(
     var randomRadius: Int = 0,       // 点击区域随机半径 px
     var antiDetect: Int = 1,         // 0 关闭 / 1 轻 / 2 中 / 3 强
     var enabled: Boolean = true,     // 组合执行时是否参与
-    var pkgFilter: String = "",      // 仅在该应用前台时运行
+    /**
+     * 绑定应用（v2.20 支持多个）：包名用逗号分隔，空 = 不限制。
+     * 旧数据里存的是单个包名，照样能读出来。
+     */
+    var pkgFilter: String = "",      // 仅在绑定的应用前台时运行
     var scheduleOn: Boolean = false,
     var startMin: Int = 9 * 60,
     var endMin: Int = 22 * 60,
@@ -136,6 +182,23 @@ class Profile(
     var condContains: Boolean = true,
     var condTimeout: Int = 30        // 条件最多等待秒数，0 = 一直等
 ) {
+    /** 绑定的应用（多个）。分屏下两个 App 都算目标，脚本在任一个里都能跑 */
+    val boundPkgs: List<String>
+        get() = pkgFilter.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    fun setBound(list: List<String>) {
+        pkgFilter = list.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+    }
+
+    fun addBound(pkg: String) {
+        if (pkg.isBlank()) return
+        val l = boundPkgs.toMutableList()
+        if (pkg !in l) l.add(pkg)
+        setBound(l)
+    }
+
+    fun removeBound(pkg: String) = setBound(boundPkgs.filter { it != pkg })
+
     fun clone(newName: String): Profile = Profile(
         name = newName,
         actions = actions.map { it.clone() }.toMutableList(),
@@ -198,6 +261,12 @@ class Config {
     var recordLoop: Boolean = true
     /** 在屏幕上显示带序号的动作点（运行时也显示，方便对着改） */
     var showPoints: Boolean = false
+    /** 用户点过面板上的 ✕「这会儿不用了」：面板和球都收掉，回到 App 才再出来 */
+    var panelHidden: Boolean = false
+    /** 快捷按键顺序（逗号分隔的类型 key，见 MainActivity.QUICK_ALL），空 = 默认 */
+    var quickOrder: String = ""
+    /** 前几个是「大按钮」 */
+    var quickBig: Int = 3
 
     val current: Profile
         get() {
@@ -214,6 +283,9 @@ class Config {
         put("thru", tapThrough)
         put("rloop", recordLoop)
         put("sp", showPoints)
+        if (panelHidden) put("ph", true)
+        if (quickOrder.isNotBlank()) put("qo", quickOrder)
+        if (quickBig != 3) put("qb", quickBig)
     }
 
     companion object {
@@ -232,6 +304,9 @@ class Config {
             c.tapThrough = j.optBoolean("thru", true)
             c.recordLoop = j.optBoolean("rloop", true)
             c.showPoints = j.optBoolean("sp", false)
+            c.panelHidden = j.optBoolean("ph", false)
+            c.quickOrder = j.optString("qo", "")
+            c.quickBig = j.optInt("qb", 3)
             if (c.profiles.isEmpty()) c.profiles.add(Profile(name = "我的脚本"))
             return c
         }

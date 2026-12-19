@@ -11,8 +11,8 @@ android {
         applicationId = "com.selfclick.auto"
         minSdk = 24
         targetSdk = 34
-        versionCode = 37
-        versionName = "2.17"
+        versionCode = 51
+        versionName = "2.31"
     }
 
     buildTypes {
@@ -58,6 +58,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
+    // 离屏文字识别（中文+英文，模型随 APK 打包，不需要联网、不依赖谷歌服务）
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+
     val composeBom = platform("androidx.compose:compose-bom:2024.04.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
@@ -65,3 +68,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
 }
+
+
+

@@ -28,8 +28,10 @@ object PointCard {
     fun isShowing(): Boolean = root != null
 
     fun show(ctx: Context, idx: Int) {
+        // 最后一道防线：运行/试跑中残留的把手事件不允许再打开编辑卡片。
+        if (Engine.running.value || Engine.testingFlow.value) return
         val p = runCatching { Store.cfg.current }.getOrNull() ?: return
-        val a = p.actions.getOrNull(idx) ?: return
+        if (idx !in p.actions.indices) return
         dismiss()
         index = idx
 
@@ -132,6 +134,7 @@ object PointCard {
             card.addView(label("位置（十字键一步 1%）", 10.5f, 0xFF94A3B8.toInt()).apply {
                 setPadding(0, dp(10), 0, dp(4))
             })
+            card.addView(label("看不到点？先开面板上的「● 显示点」，屏幕编号圈才会跟着动", 10f, 0xFF64748B.toInt()))
             posTxt = label("", 11.5f, 0xFF93C5FD.toInt())
             card.addView(posTxt)
             val pad = LinearLayout(ctx).apply {

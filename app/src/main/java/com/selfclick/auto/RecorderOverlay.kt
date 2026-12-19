@@ -39,8 +39,8 @@ class RecorderOverlay(
 ) {
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-    /** 真实屏幕尺寸：手势坐标系就是整块屏幕 */
-    private val real: Point = Point(ClickService.screenW(), ClickService.screenH())
+    /** 每次按下时刷新，避免旋转/显示变化后还用录制开始时的旧尺寸 */
+    private var real: Point = Point(ClickService.screenW(), ClickService.screenH())
     private val actions = mutableListOf<Action>()
     private val marks2 = mutableListOf<Mark>()
     private val scope = CoroutineScope(Dispatchers.Main)
@@ -245,11 +245,15 @@ class RecorderOverlay(
     private fun onTouch(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = e.rawX; downY = e.rawY; downAt = SystemClock.elapsedRealtime()
+                real = Point(ClickService.screenW(), ClickService.screenH())
+                downX = e.rawX; downY = e.rawY
+                // eventTime 是输入系统给这次触摸打的时间；比回调到主线程后再取时钟更准，
+                // 界面卡顿/同步点击摘挂窗口也不会把等待时间算错。
+                downAt = e.eventTime
             }
 
             MotionEvent.ACTION_UP -> {
-                val upAt = SystemClock.elapsedRealtime()
+                val upAt = e.eventTime
                 val dur = (upAt - downAt).toInt()
                 val dist = hypot(e.rawX - downX, e.rawY - downY)
 
@@ -263,12 +267,16 @@ class RecorderOverlay(
                             refresh(); U.vibrate(10)
                         }
                         lastUpAt = 0L
+                        // 撤销后 320ms 内的下一次点击不能被并成「跟更早那下成双击」
+                        lastTapAt = 0L
                         return true
                     }
                     if (hit(btnCancel, e.rawX, e.rawY)) {
                         close(); onFinish(emptyList()); return true
                     }
                     if (hit(btnDone, e.rawX, e.rawY)) {
+                        // v2.29：用户要求「最后一步 → 按 ✓ 结束录制」的空档不要录成等待，
+                        // 直接把动作交出去；动作之间的停顿已经记在各自动作的 delay 上。
                         close(); onFinish(if (actions.isEmpty()) emptyList() else actions.toList()); return true
                     }
                 }
@@ -279,12 +287,12 @@ class RecorderOverlay(
                 val ty = (e.rawY / real.y).coerceIn(0f, 1f)
 
                 // 上一笔抬手 → 这一笔按下之间的空档，就是当时的真实停顿。
-                // 写进上一笔的「之后等」（delay 的语义是这条动作做完再等多久），
-                // 不封顶：录了多久回放就等多久。必须在合成双击之前写，
-                // 这样被合并掉的那条 TAP 会带着这个值一起消失，不会串到前一条上。
-                if (lastUpAt > 0L && actions.isNotEmpty()) {
-                    actions.last().delay = (downAt - lastUpAt).toInt().coerceAtLeast(0)
-                }
+                // v2.16 起 delay 的语义是「到这一步之前等多久」，所以这个停顿必须写在
+                // **新产生的这条动作自己**身上，写在前一条上会整体错位、最后一跳的停顿还会丢。
+                // 第一笔没有「之前」才跟随默认间隔；之后每一笔都保留真实空档。
+                // 不再把 <80ms 改成 -1，否则快速操作会被错误拉成默认 800ms。
+                val gap = if (lastUpAt > 0L) (downAt - lastUpAt).toInt().coerceAtLeast(0) else -1
+                val startDelay = gap
 
                 val a: Action = when {
                     dist > U.dp(40) -> Action(
@@ -299,14 +307,19 @@ class RecorderOverlay(
                                 hypot(downX - lastTapX, downY - lastTapY) < U.dp(40)
                         lastTapAt = upAt; lastTapX = downX; lastTapY = downY
                         if (isDouble && actions.isNotEmpty() && actions.last().type == AType.TAP) {
+                            // 合并成双击：停顿要跟着「这一对的第一下」走，别丢
+                            val keepDelay = actions.last().delay
                             actions.removeAt(actions.size - 1)
                             if (marks2.isNotEmpty()) marks2.removeAt(marks2.size - 1)
-                            Action(AType.DOUBLE, fx, fy, duration = 40)
+                            Action(AType.DOUBLE, fx, fy, duration = 40, delay = keepDelay)
                         } else {
                             Action(AType.TAP, fx, fy, duration = dur.coerceIn(30, 400))
                         }
                     }
                 }
+
+                // 双击自己已经带着「第一下之前的停顿」，别再覆盖
+                if (a.type != AType.DOUBLE) a.delay = startDelay
 
                 actions.add(a)
                 marks2.add(
@@ -443,15 +456,15 @@ class RecorderOverlay(
     class MarksView(ctx: Context) : View(ctx) {
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF3B82F6.toInt(); style = Paint.Style.STROKE
-            strokeWidth = U.dp(2).toFloat()
+            strokeWidth = U.dp(1.25f).toFloat()
         }
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x4D3B82F6 }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x243B82F6 }
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textSize = U.dp(11).toFloat(); textAlign = Paint.Align.CENTER
+            color = Color.WHITE; textSize = U.dp(9).toFloat(); textAlign = Paint.Align.CENTER
             isFakeBoldText = true
         }
         private val arrow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF3B82F6.toInt(); strokeWidth = U.dp(3).toFloat()
+            color = 0xFF3B82F6.toInt(); strokeWidth = U.dp(2).toFloat()
             style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
         }
         private var list: List<Mark> = emptyList()
@@ -470,23 +483,24 @@ class RecorderOverlay(
             val ox = loc[0].toFloat()
             val oy = loc[1].toFloat()
             if (drawing && cursorX >= 0) {
-                canvas.drawCircle(cursorX - ox, cursorY - oy, U.dp(18).toFloat(), ring)
+                canvas.drawCircle(cursorX - ox, cursorY - oy, U.dp(9).toFloat(), ring)
             }
             list.forEachIndexed { i, m ->
                 val x = m.x - ox
                 val y = m.y - oy
+                val r = if (m.type == AType.LONG) U.dp(8).toFloat() else U.dp(6).toFloat()
                 if (m.type == AType.SWIPE) {
                     val x2 = m.x2 - ox
                     val y2 = m.y2 - oy
                     canvas.drawLine(x, y, x2, y2, arrow)
-                    canvas.drawCircle(x2, y2, U.dp(7).toFloat(), fill)
-                    canvas.drawCircle(x2, y2, U.dp(7).toFloat(), ring)
+                    canvas.drawCircle(x2, y2, U.dp(4).toFloat(), fill)
+                    canvas.drawCircle(x2, y2, U.dp(4).toFloat(), ring)
                 } else {
-                    val r = if (m.type == AType.LONG) U.dp(16).toFloat() else U.dp(12).toFloat()
                     canvas.drawCircle(x, y, r, fill)
                     canvas.drawCircle(x, y, r, ring)
                 }
-                tag(canvas, x, y, "${i + 1}")
+                // 序号放在小圈上方，不压住真正的落点中心。
+                tag(canvas, x, y - r - U.dp(4), "${i + 1}")
             }
         }
 

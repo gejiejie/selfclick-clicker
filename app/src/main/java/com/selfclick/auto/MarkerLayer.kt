@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -49,6 +50,12 @@ object MarkerLayer {
     private var shown = false
     /** 截屏找图 / 录制 / 取点时临时藏起来，别把标记截进模板 */
     private var suppressed = false
+    /**
+     * 悬浮面板展开时为 true：整层标记让位。
+     * 编号圈/把手窗口是无障碍层（比应用层的悬浮球/面板更靠上），不藏起来会画在面板上面，
+     * 还会把面板上的点击吃掉（v2.29 真机反馈）。
+     */
+    private var overlayExpanded = false
     private var scope: CoroutineScope? = null
     private var watch: Job? = null
 
@@ -60,6 +67,23 @@ object MarkerLayer {
     val isOn: Boolean get() = Store.cfg.showPoints
 
     /**
+     * v2.19：编辑页点十字键时，把「正在改的这一条」单独点亮成绿色，几秒后自动恢复。
+     * -1 = 没在强调哪一条。
+     */
+    private var focusIndex = -1
+
+    /** 显示全部点 + 把第 index 条画成绿色，ms 毫秒后自动收（和「显示点」的预览同一个机制） */
+    fun focusAndPreview(ctx: Context, index: Int, ms: Long = 2600) {
+        focusIndex = index
+        preview(ctx, ms)
+        view?.invalidate()
+        handler.postDelayed({
+            focusIndex = -1
+            view?.invalidate()
+        }, ms)
+    }
+
+    /**
      * v2.16：点一下某个编号点 → 弹出这一条的小卡片（位置 / 提前等待 / 试跑 / 删除）。
      * 由 OverlayService 在启动时挂上去。
      */
@@ -67,7 +91,7 @@ object MarkerLayer {
 
     // ---------------- 可拖动的小把手 ----------------
     // 为什么不直接让标记层可触摸：它铺满整屏，一旦可触摸，整块屏幕就都点不动下面的 App 了。
-    // 给每个点单独挂一个 44dp 的小窗才是正解 —— 参考的自动点击器就是这么做的。
+    // 给每个点单独挂一个 32dp 的小窗才是正解 —— 参考的自动点击器就是这么做的。
     private class Handle(val v: View, val p: WindowManager.LayoutParams, var index: Int)
 
     private val handles = ArrayList<Handle>()
@@ -97,7 +121,7 @@ object MarkerLayer {
      * 看着像 UI 元素，还挡字。切到目标应用时 App 的生命周期回调会再调一次 sync，立刻显示。
      */
     fun sync(ctx: Context) {
-        val want = Store.cfg.showPoints &&
+        val want = Store.cfg.showPoints && !overlayExpanded &&
                 (!App.uiForeground || SystemClock.uptimeMillis() < previewUntil)
         if (want) show(ctx, force = true) else hide()
     }
@@ -117,7 +141,7 @@ object MarkerLayer {
     }
 
     fun show(ctx: Context, force: Boolean = false) {
-        if (suppressed) return
+        if (suppressed || overlayExpanded) return
         if (!force && App.uiForeground) return
         // 优先挂到无障碍服务上：TYPE_ACCESSIBILITY_OVERLAY 属于无障碍层，分屏/小窗下依然贴整块屏幕；
         // 用应用级 OVERLAY 时窗口会被分屏区域裁切/下推，按「窗口宽高」换算的编号点就整体错位
@@ -185,6 +209,12 @@ object MarkerLayer {
                     if (run) clearHandles() else if (shown && Store.cfg.showPoints) buildHandles(U.ctx)
                 }
             }
+            // v2.30：「试跑这步」也要把把手撤掉，否则注入的点击先打到把手上、弹出修改卡片
+            launch {
+                Engine.testingFlow.collect { t ->
+                    if (t) clearHandles() else if (shown && Store.cfg.showPoints) buildHandles(U.ctx)
+                }
+            }
         }
     }
 
@@ -206,8 +236,17 @@ object MarkerLayer {
         wmUse = null
     }
 
-    /** 找图截屏、录制、取点时藏起来；恢复后按配置回来 */
+    /**
+     * 找图截屏、录制、取点时藏起来；恢复后按配置回来。
+     * v2.30：Engine 的找图循环跑在后台线程，会直接调这里；WindowManager/View 操作必须回主线程，
+     * 否则把手加不上或清不掉（还会和主线程并发改 handles 列表）。
+     */
     fun setSuppressed(v: Boolean) {
+        if (Looper.myLooper() == Looper.getMainLooper()) setSuppressedOnMain(v)
+        else handler.post { setSuppressedOnMain(v) }
+    }
+
+    private fun setSuppressedOnMain(v: Boolean) {
         suppressed = v
         if (v) {
             clearHandles()
@@ -216,10 +255,45 @@ object MarkerLayer {
             }
         } else {
             if (shown) {
-                runCatching { view?.visibility = View.VISIBLE }
-                buildHandles(U.ctx)
+                if (overlayExpanded) runCatching { view?.visibility = View.GONE }
+                else {
+                    runCatching { view?.visibility = View.VISIBLE }
+                    buildHandles(U.ctx)
+                }
             } else sync(U.ctx)
         }
+    }
+
+    /** 悬浮面板展开/收起：展开时编号圈和把手整体让位，收起后按配置回来 */
+    fun setOverlayExpanded(v: Boolean) {
+        if (overlayExpanded == v) return
+        overlayExpanded = v
+        if (v) {
+            clearHandles()
+            if (shown) runCatching { view?.visibility = View.GONE }
+        } else if (shown && !suppressed) {
+            runCatching { view?.visibility = View.VISIBLE }
+            buildHandles(U.ctx)
+        } else {
+            sync(U.ctx)
+        }
+    }
+
+    /** 悬浮球/面板的位置或显隐变了：重新算哪些把手会让开（别盖住球和面板） */
+    fun refreshForOverlay() {
+        if (!shown) return
+        if (suppressed || overlayExpanded) { clearHandles(); return }
+        buildHandles(U.ctx)
+    }
+
+    /**
+     * 正式运行 / 单步试跑前调用：在主线程立刻摘掉所有可触摸把手。
+     * 不能只等 StateFlow 的异步 collector，否则第一笔注入可能先于 collector 到达，
+     * 落到最后一个把手上并误开修改卡片。
+     */
+    fun prepareForRun() {
+        if (Looper.myLooper() == Looper.getMainLooper()) clearHandles()
+        else handler.post { clearHandles() }
     }
 
     /** 悬浮面板把窗口收起来时（截图/录制前）一并处理 */
@@ -228,11 +302,14 @@ object MarkerLayer {
 
     // ---------------- 可拖动的点把手 ----------------
 
-    private const val HANDLE_DP = 44
+    private const val HANDLE_DP = 32
 
     private fun buildHandles(ctx: Context) {
         clearHandles()
-        if (Engine.running.value || suppressed || !Store.cfg.showPoints) return
+        if (Engine.running.value || Engine.testingFlow.value || suppressed || overlayExpanded || !Store.cfg.showPoints) return
+        // 本应用界面在前台时只画不可触摸的编号圈（用户要求「助手界面里不要球/把手」），
+        // 免得 32dp 的小窗压在编辑页的按钮上、还挡住滑动。
+        if (App.uiForeground) return
         val svc = ClickService.inst ?: return
         val wmH = runCatching {
             svc.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -241,9 +318,17 @@ object MarkerLayer {
         val sh = ClickService.screenH()
         if (sw <= 0 || sh <= 0) return
         val size = U.dp(HANDLE_DP)
+        // 悬浮球/面板占着的区域要让开：把手是无障碍层窗口，比球和面板更靠上，
+        // 一旦压住球，点球想「开始/停止」就会弹成这条动作的修改卡片（v2.29 真机复现）。
+        val avoid = runCatching { OverlayService.inst?.rootRectOnScreen() }.getOrNull()
         runCatching {
             Store.cfg.current.actions.forEachIndexed { i, a ->
                 if (!a.hasPoint()) return@forEachIndexed
+                val hx = (a.x * sw - size / 2).toInt()
+                val hy = (a.y * sh - size / 2).toInt()
+                if (avoid != null && Rect.intersects(avoid, Rect(hx, hy, hx + size, hy + size))) {
+                    return@forEachIndexed
+                }
                 val hv = HandleView(svc, i + 1)
                 val p = WindowManager.LayoutParams(
                     size, size,
@@ -254,8 +339,8 @@ object MarkerLayer {
                     PixelFormat.TRANSLUCENT
                 ).apply {
                     gravity = Gravity.TOP or Gravity.START
-                    x = (a.x * sw - size / 2).toInt()
-                    y = (a.y * sh - size / 2).toInt()
+                    x = hx
+                    y = hy
                     if (Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
                     if (Build.VERSION.SDK_INT >= 28) {
                         layoutInDisplayCutoutMode =
@@ -295,8 +380,15 @@ object MarkerLayer {
 
     private fun clearHandles() {
         val w = handleWm ?: wm
-        handles.forEach { runCatching { w?.removeView(it.v) } }
+        // removeView 会等下一次遍历；removeViewImmediate 当场注销输入窗口，
+        // 避免脚本第一笔注入仍命中尚未消失的编号把手。
+        handles.forEach { h ->
+            // 即使还没完成首帧布局、isAttachedToWindow 仍为 false，也要注销；
+            // 否则窗口会在稍后附着成孤儿，内存列表却已经清空，永远删不到它。
+            runCatching { w?.removeViewImmediate(h.v) }
+        }
         handles.clear()
+        hDragging = false
     }
 
     /**
@@ -306,6 +398,14 @@ object MarkerLayer {
     private fun onHandleTouch(
         v: View, p: WindowManager.LayoutParams, index: Int, e: MotionEvent
     ): Boolean {
+        // 运行中即使系统还送来一个已排队/未移除的把手触摸，也只能吞掉，
+        // 绝不能把它解释成「编辑这条动作」。
+        if (Engine.running.value || Engine.testingFlow.value) {
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                hDragging = false
+            }
+            return true
+        }
         val sw = ClickService.screenW().toFloat().coerceAtLeast(1f)
         val sh = ClickService.screenH().toFloat().coerceAtLeast(1f)
         val half = U.dp(HANDLE_DP / 2)
@@ -336,7 +436,9 @@ object MarkerLayer {
                         a.y = ((p.y + half) / sh).coerceIn(0.005f, 0.995f)
                         Store.save()
                         U.vibrate(10)
-                    } else if (!hDragging && SystemClock.elapsedRealtime() - hDownAt < 700) {
+                    } else if (!hDragging && SystemClock.elapsedRealtime() - hDownAt < 700 &&
+                        !Engine.running.value && !Engine.testingFlow.value
+                    ) {
                         onPointTap?.invoke(index)
                     }
                 }
@@ -349,10 +451,10 @@ object MarkerLayer {
 
     /** 把手本体：跟标记层同一个长相，但它是真正可触摸的小窗 */
     private class HandleView(ctx: Context, private val no: Int) : View(ctx) {
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE60F1520.toInt() }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x380F1520.toInt() }
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = U.dp(2).toFloat()
+            strokeWidth = U.dp(1.25f).toFloat()
             color = 0xFF3B82F6.toInt()
         }
         private val num = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -362,10 +464,11 @@ object MarkerLayer {
         }
 
         override fun onDraw(canvas: Canvas) {
-            val r = minOf(width, height) / 2f - U.dp(2)
+            // 触摸热区保持 32dp，但视觉只画 7dp 小圈，尽量露出底层内容。
+            val r = U.dp(7).toFloat()
             canvas.drawCircle(width / 2f, height / 2f, r, fill)
             canvas.drawCircle(width / 2f, height / 2f, r, ring)
-            num.textSize = U.dp(11).toFloat()
+            num.textSize = U.dp(9).toFloat()
             canvas.drawText("$no", width / 2f, height / 2f + num.textSize * 0.36f, num)
         }
     }
@@ -386,7 +489,7 @@ object MarkerLayer {
         }
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = U.dp(2).toFloat()
+            strokeWidth = U.dp(1.25f).toFloat()
         }
         private val num = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -428,18 +531,28 @@ object MarkerLayer {
             val vw = width.toFloat().coerceAtLeast(1f)
             val vh = height.toFloat().coerceAtLeast(1f)
 
-            val active = Engine.activeIndex.value
-            val rBase = U.dp(10).toFloat()
+            // 跑脚本时跟 Engine 的高亮；没跑但编辑页正在改某一条时，把那一条点亮成绿色
+            val active = if (Engine.running.value) Engine.activeIndex.value
+            else if (focusIndex >= 0) focusIndex
+            else Engine.activeIndex.value
+            val rBase = U.dp(7).toFloat()
+            // v2.30：标记层在悬浮球/面板之上，编号圈正好落在球上时会把球上的 ▶/■ 图标盖住；
+            // 和球/面板重叠的编号不画（点击时点球本来就优先走球）。
+            val avoid = runCatching { OverlayService.inst?.rootRectOnScreen() }.getOrNull()
 
             acts.forEachIndexed { i, a ->
                 if (!a.hasPoint()) return@forEachIndexed
+                if (avoid != null && avoid.contains((a.x * sw).toInt(), (a.y * sh).toInt())) return@forEachIndexed
                 val c = when (a.type) {
                     AType.FIND, AType.COLOR -> amber
                     else -> accent
                 }
                 val isActive = i == active
+                // 空闲时小把手已经画过同一枚编号，下面的大层不再重复画圈/填色，
+                // 避免两层叠加显得又大又黑；滑动轨迹仍保留。
+                val hasHandle = !isActive && handles.any { it.index == i }
                 val col = if (isActive) green else c
-                val r = if (isActive) rBase + U.dp(3) else rBase
+                val r = if (isActive) rBase + U.dp(2) else rBase
                 val alpha = if (a.enabled) 255 else 110
                 val xr = a.x * sw - ox
                 val yr = a.y * sh - oy
@@ -463,13 +576,16 @@ object MarkerLayer {
                     canvas.drawCircle(x2, y2, U.dp(4).toFloat(), fill)
                 }
 
-                fill.color = 0xE60F1520.toInt()
-                fill.alpha = alpha
-                canvas.drawCircle(x, y, r, fill)
-                canvas.drawCircle(x, y, r, ring)
+                if (!hasHandle) {
+                    fill.color = 0xE60F1520.toInt()
+                    // 只保留很淡的底衬，文字/目标图标仍能透出来。
+                    fill.alpha = (alpha * if (isActive) 0.34f else 0.16f).toInt()
+                    canvas.drawCircle(x, y, r, fill)
+                    canvas.drawCircle(x, y, r, ring)
 
-                num.textSize = if (isActive) U.dp(12).toFloat() else U.dp(10).toFloat()
-                canvas.drawText("${i + 1}", x, y + num.textSize * 0.36f, num)
+                    num.textSize = if (isActive) U.dp(11).toFloat() else U.dp(9).toFloat()
+                    canvas.drawText("${i + 1}", x, y + num.textSize * 0.36f, num)
+                }
 
                 if (a.repeat > 1) {
                     small.color = col

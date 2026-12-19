@@ -9,14 +9,20 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Point
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.Gravity
 import android.view.WindowManager
+import android.widget.TextView
 import androidx.core.content.ContextCompat
 
 class App : Application() {
@@ -24,15 +30,44 @@ class App : Application() {
         super.onCreate()
         instance = this
         Store.init(this)
+        // 崩溃日志：闪退时把栈写进私有目录，用户不接电脑、不用开 USB 调试也能在设置页导出
+        Diag.init(this)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching { Diag.crash(e) }
+            prevHandler?.uncaughtException(t, e)
+        }
+        // 装/卸/换版本时把应用名缓存清掉，别显示成旧名字或旧包名
+        runCatching {
+            registerReceiver(object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: Context?, i: Intent?) {
+                    Engine.evictLabelCache()
+                }
+            }, android.content.IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            })
+        }
         // 记录本应用界面是否在前台：屏幕编号点不该盖在自己的界面上（会被误认为 UI 元素）
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 visible++
-                if (visible == 1) MarkerLayer.sync(instance)
+                if (visible == 1) {
+                    MarkerLayer.sync(instance)
+                    // 进助手界面：立刻把悬浮球/面板摘掉（直接调服务实例，不走广播）
+                    OverlayService.appMode(instance, true)
+                }
             }
             override fun onActivityStopped(activity: Activity) {
                 visible = (visible - 1).coerceAtLeast(0)
-                if (visible == 0) MarkerLayer.sync(instance)
+                if (visible == 0) {
+                    MarkerLayer.sync(instance)
+                    // 离开助手界面：先把服务拉起来，再把球放出来
+                    if (U.overlayOn()) runCatching { OverlayService.boot(instance) }
+                    OverlayService.appMode(instance, false)
+                }
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
             override fun onActivityResumed(activity: Activity) {}
@@ -150,9 +185,56 @@ object U {
                 ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 true
             }.getOrDefault(false)
-            if (ok) return
+            if (ok) {
+                // 注意：系统设置页（尤其无障碍页）会置 SYSTEM_FLAG_HIDE_NON_SYSTEM_OVERLAY_WINDOWS，
+                // 第三方悬浮窗在那一页会被强制隐藏（AOSP 14 实测 mForceHideNonSystemOverlayWindow=true），
+                // 所以「跳到设置页后再飘一条提示」这条路走不通；指引写在 App 自己的页面上（见主页状态卡）。
+                return
+            }
         }
         toast("打不开设置页，手动进：设置 → 快捷与辅助 → 无障碍")
+    }
+
+    /**
+     * 顶部悬浮提示条：几秒后自动消失、不吃触摸。
+     * 专门用于「跳到系统设置页之后指路」这种场景 —— 我们没有权限去改设置页的 UI。
+     */
+    fun floatingHint(text: String, ms: Long = 4200) {
+        if (!Settings.canDrawOverlays(ctx)) return
+        runCatching {
+            val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val tv = TextView(ctx).apply {
+                this.text = text
+                setTextColor(0xFFFFFFFF.toInt())
+                textSize = 13.5f
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(0xE61E293B.toInt())
+                    setStroke(dp(1), 0x33FFFFFF)
+                }
+            }
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = dp(110)
+            }
+            wm.addView(tv, lp)
+            Handler(Looper.getMainLooper()).postDelayed({
+                runCatching { wm.removeView(tv) }
+            }, ms)
+        }.onFailure {
+            android.util.Log.w("SelfClick", "floatingHint 失败", it)
+            toast("提示条没显示出来：${it.javaClass.simpleName}")
+        }
     }
 
     fun openOverlay() = start(

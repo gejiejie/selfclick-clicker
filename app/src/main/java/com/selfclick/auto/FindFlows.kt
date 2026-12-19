@@ -12,10 +12,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 取样流程：截屏 → 框选/取色 → 交付结果。
+ * 点图流程：截屏 → 框选/取色 → 交付结果。
  *
  * 两条入口：
- *  · 悬浮面板「取样」：人已经在目标应用里，面板先收掉，立刻截屏（不打断视线）；
+ *  · 悬浮面板「点图」：人已经在目标应用里，面板先收掉，立刻截屏（不打断视线）；
  *  · 编辑器里「框选模板」：前台是本应用，给几秒倒计时，让人切到目标应用再截。
  */
 object FindFlows {
@@ -34,12 +34,12 @@ object FindFlows {
         return true
     }
 
-    /** 框选一块画面存成模板，回调模板文件名；失败/取消回调 null */
+    /** 框选一块画面存成模板，回调模板文件名 + 这块的中心（0~1 比例，可直接当锚点）；失败/取消回调 null */
     fun pickTemplate(
         countdownSeconds: Int = 0,
-        onDone: (String?) -> Unit
+        onDone: (String?, Float, Float) -> Unit
     ) {
-        if (!ready()) { onDone(null); return }
+        if (!ready()) { onDone(null, 0f, 0f); return }
         scope.launch {
             try {
                 if (countdownSeconds > 0) countdown(countdownSeconds)
@@ -47,29 +47,38 @@ object FindFlows {
                 MarkerLayer.hideForCapture()
                 delay(110)
                 val bmp = ClickService.inst?.shot()
-                OverlayService.ballVisible(true)
-                MarkerLayer.restoreAfterCapture()
                 if (bmp == null) {
+                    OverlayService.ballVisible(true)
+                    MarkerLayer.restoreAfterCapture()
                     U.toast(ClickService.inst?.shotError?.ifBlank { "截屏失败" } ?: "截屏失败")
-                    onDone(null)
+                    onDone(null, 0f, 0f)
                     return@launch
                 }
+                // v2.29：整层标记（编号圈 + 可拖把手）要一直藏到选完为止。
+                // 它们是无障碍层窗口，比选区窗口更靠上，提前恢复会盖在选图上、吃掉点击。
                 TemplatePicker(
                     U.ctx, bmp, false,
-                    onCrop = { crop ->
+                    onCrop = { crop, rect ->
                         val name = TemplateStore.save(crop)
+                        // 锚点 = 用户框的东西在哪：找图/找文字的多命中判断、「锚点附近」搜索都用它
+                        val cx = (rect.centerX().toFloat() / bmp.width).coerceIn(0f, 1f)
+                        val cy = (rect.centerY().toFloat() / bmp.height).coerceIn(0f, 1f)
+                        OverlayService.ballVisible(true)
+                        MarkerLayer.restoreAfterCapture()
                         U.vibrate(22)
-                        onDone(name)
+                        onDone(name, cx, cy)
                     },
                     onCancel = {
                         // 截图位图交给 GC：窗口刚摘掉时可能还要再画一帧，
                         // 手动 recycle 会让 ImageView 画到已回收的位图直接崩掉
-                        onDone(null)
+                        OverlayService.ballVisible(true)
+                        MarkerLayer.restoreAfterCapture()
+                        onDone(null, 0f, 0f)
                     }
                 ).show()
             } catch (e: Exception) {
-                U.toast("取样出错：${e.message}")
-                onDone(null)
+                U.toast("点图出错：${e.message}")
+                onDone(null, 0f, 0f)
             }
         }
     }
@@ -88,22 +97,27 @@ object FindFlows {
                 MarkerLayer.hideForCapture()
                 delay(110)
                 val bmp = ClickService.inst?.shot()
-                OverlayService.ballVisible(true)
-                MarkerLayer.restoreAfterCapture()
                 if (bmp == null) {
+                    OverlayService.ballVisible(true)
+                    MarkerLayer.restoreAfterCapture()
                     U.toast(ClickService.inst?.shotError?.ifBlank { "截屏失败" } ?: "截屏失败")
                     onCancel()
                     return@launch
                 }
                 val bw = bmp.width
                 val bh = bmp.height
+                // 同 pickTemplate：选完（窗口关掉）再恢复球和标记层
                 TemplatePicker(
                     U.ctx, bmp, true,
                     onColor = { c, x, y ->
+                        OverlayService.ballVisible(true)
+                        MarkerLayer.restoreAfterCapture()
                         U.vibrate(22)
                         onDone(c, x, y, bw, bh)
                     },
                     onCancel = {
+                        OverlayService.ballVisible(true)
+                        MarkerLayer.restoreAfterCapture()
                         onCancel()
                     }
                 ).show()

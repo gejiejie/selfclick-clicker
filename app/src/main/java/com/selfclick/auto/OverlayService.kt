@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -91,6 +92,8 @@ class OverlayService : Service() {
                 ACTION_HIDE -> hideAll()
                 ACTION_BALL_OFF -> setRootVisible(false)
                 ACTION_BALL_ON -> setRootVisible(true)
+                ACTION_APP_IN -> applyAppMode(true)
+                ACTION_APP_OUT -> applyAppMode(false)
             }
         }
     }
@@ -113,15 +116,27 @@ class OverlayService : Service() {
         const val ACTION_PICK = "com.selfclick.auto.PICK"
         const val ACTION_BALL_OFF = "com.selfclick.auto.BALL_OFF"
         const val ACTION_BALL_ON = "com.selfclick.auto.BALL_ON"
+        const val ACTION_APP_IN = "com.selfclick.auto.APP_IN"
+        const val ACTION_APP_OUT = "com.selfclick.auto.APP_OUT"
         private const val CH_ID = "sc_status"
         private const val NOTI_ID = 1101
 
         val isShown = java.util.concurrent.atomic.AtomicBoolean(false)
 
+        /** 活着的服务实例：界面里要立刻摘/挂浮窗，直接调它，绕开广播（见 appMode） */
+        @Volatile
+        var inst: OverlayService? = null
+            private set
+
         /** 找图截屏时把悬浮窗收起来，免得挡住模板那块画面 */
         fun ballVisible(v: Boolean) {
+            val s = inst
+            if (s != null) {
+                s.handler.post { s.setRootVisible(v) }
+                return
+            }
             runCatching {
-                U.ctx.sendBroadcast(Intent(if (v) ACTION_BALL_ON else ACTION_BALL_OFF))
+                U.ctx.sendBroadcast(Intent(if (v) ACTION_BALL_ON else ACTION_BALL_OFF).setPackage(U.ctx.packageName))
             }
         }
 
@@ -160,10 +175,25 @@ class OverlayService : Service() {
         fun stopService(ctx: Context) {
             runCatching { ctx.stopService(Intent(ctx, OverlayService::class.java)) }
         }
+
+        /** 切到/离开「轻点助手」自己的界面：球缩小+半透明，免得压住编辑页的控件 */
+        fun appMode(ctx: Context, on: Boolean) {
+            // 直接调服务实例，别指望广播：Android 14 上隐式广播 + RECEIVER_NOT_EXPORTED 收不到，
+            // v2.19 「助手界面摘掉悬浮窗」就是这么失效的（球一直挂在界面上）。
+            val s = inst
+            if (s != null) {
+                s.handler.post { s.applyAppMode(on) }
+                return
+            }
+            runCatching {
+                ctx.sendBroadcast(Intent(if (on) ACTION_APP_IN else ACTION_APP_OUT).setPackage(ctx.packageName))
+            }
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
+        inst = this
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         // 点屏幕上的编号点 → 弹这一条的小卡片（v2.16）
         MarkerLayer.onPointTap = { idx -> PointCard.show(this, idx) }
@@ -173,6 +203,7 @@ class OverlayService : Service() {
             addAction(ACTION_STOP); addAction(ACTION_TOGGLE_PANEL)
             addAction(ACTION_SHOW); addAction(ACTION_HIDE)
             addAction(ACTION_BALL_OFF); addAction(ACTION_BALL_ON)
+            addAction(ACTION_APP_IN); addAction(ACTION_APP_OUT)
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(stopReceiver, f, Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("DEPRECATION") registerReceiver(stopReceiver, f)
@@ -225,7 +256,7 @@ class OverlayService : Service() {
             ACTION_HIDE -> hideAll()
             ACTION_SHOW -> showPanel()
             ACTION_TOGGLE_PANEL -> toggleExpanded()
-            ACTION_BOOT -> { /* 只保活 */ }
+            ACTION_BOOT -> ensureShown()   // 回 App / 保活：只把球放出来，不展开面板
             ACTION_RECORD -> startRecording()
             ACTION_PICK -> startPick()
             else -> if (!shown) showPanel()
@@ -242,6 +273,7 @@ class OverlayService : Service() {
         if (shown) runCatching { wm.removeView(root) }
         shown = false
         isShown.set(false)
+        if (inst === this) inst = null
         super.onDestroy()
     }
 
@@ -294,6 +326,17 @@ class OverlayService : Service() {
         btnStart.setOnClickListener {
             if (Engine.running.value) {
                 Engine.togglePause()
+            } else if (App.uiForeground) {
+                U.toast("回到要操作的 App 再开始（这里是轻点助手自己的界面）")
+            } else if (Store.cfg.combo) {
+                // 开了顺序执行，面板上的「开始」也按顺序跑全部启用方案
+                val n = Store.cfg.profiles.count { it.enabled && it.actions.any { a -> a.enabled } }
+                if (n == 0) {
+                    U.toast("没有启用的方案")
+                } else {
+                    expandTo(false)
+                    Engine.startCombo()
+                }
             } else {
                 val p = Store.cfg.current
                 if (p.actions.none { it.enabled }) {
@@ -319,7 +362,7 @@ class OverlayService : Service() {
             expandTo(false)
         }
         root.findViewById<View>(R.id.btnCollapse).setOnClickListener { expandTo(false) }
-        root.findViewById<View>(R.id.btnHide).setOnClickListener { collapseToBall() }
+        root.findViewById<View>(R.id.btnHide).setOnClickListener { closeAll() }
         btnPoints.setOnClickListener {
             val on = MarkerLayer.toggle(this)
             U.toast(if (on) "已显示动作编号点（运行中也显示）" else "已隐藏动作点")
@@ -337,14 +380,28 @@ class OverlayService : Service() {
         refreshBind()
     }
 
-    /** 面板上那行「绑定应用：xxx」，跟着当前方案走 */
+    /**
+     * 悬浮球/面板当前在屏幕上占的矩形；没显示或还没量出宽高就返回 null。
+     * MarkerLayer 用它把编号把手让开，免得把手盖住球/面板、吃掉点击（v2.29）。
+     */
+    fun rootRectOnScreen(): Rect? {
+        if (!shown) return null
+        return runCatching {
+            if (root.width <= 0 || root.height <= 0) return@runCatching null
+            val loc = IntArray(2)
+            root.getLocationOnScreen(loc)
+            Rect(loc[0], loc[1], loc[0] + root.width, loc[1] + root.height)
+        }.getOrNull()
+    }
+
+    /** 面板上那行「绑定应用：xxx」，跟着当前方案走（可能绑了多个） */
     private fun refreshBind() {
         val p = runCatching { Store.cfg.current }.getOrNull() ?: return
-        val pkg = runCatching { p.pkgFilter }.getOrDefault("")
+        val bound = runCatching { p.boundPkgs }.getOrDefault(emptyList())
         tvTitle.text = p.name
-        tvBind.text = if (pkg.isBlank()) "绑定应用：不限制（任何界面都跑）"
-        else "绑定应用：${Engine.appLabel(pkg)}"
-        tvBind.setTextColor(if (pkg.isBlank()) 0xFF64748B.toInt() else 0xFF3DDC97.toInt())
+        tvBind.text = if (bound.isEmpty()) "绑定应用：不限制（任何界面都跑）"
+        else "绑定应用：${Engine.boundLabel(p)}" + if (bound.size > 1) "（${bound.size} 个）" else ""
+        tvBind.setTextColor(if (bound.isEmpty()) 0xFF64748B.toInt() else 0xFF3DDC97.toInt())
     }
 
     /**
@@ -397,7 +454,7 @@ class OverlayService : Service() {
     /** 列表里一行的小字: 坐标 + 时长，够看清是哪一步就行 */
     private fun rowSummary(a: Action): String {
         val px = { f: Float -> (f * 100).toInt() }
-        val pre = if (a.delay >= 0) "↓等 ${fmtMs(a.delay)} · " else ""
+        val pre = (if (a.delay >= 0) "↓等 ${fmtMs(a.delay)} · " else "") + condTag(a)
         return pre + when (a.type) {
             AType.SWIPE -> "(${px(a.x)}%,${px(a.y)}%) → (${px(a.x2)}%,${px(a.y2)}%) · ${a.duration}ms"
             AType.WAIT -> "等待 ${a.duration}ms"
@@ -411,6 +468,17 @@ class OverlayService : Service() {
 
     private fun fmtMs(ms: Int): String =
         if (ms >= 1000) "%.1fs".format(ms / 1000f) else "${ms}ms"
+
+    /** 条件分支在列表里的标记：⚑「文字」→跳3 / 跳过 / 停 */
+    private fun condTag(a: Action): String {
+        if (a.condText.isBlank()) return ""
+        val act = when (a.condAct) {
+            1 -> "→第${a.condGoto}步"
+            2 -> "→停"
+            else -> "→跳过"
+        }
+        return "⚑${if (a.condNegate) "无" else ""}「${a.condText.take(8)}」$act · "
+    }
 
     /**
      * v2.16：点一行**就地**弹参数小卡片，不再收起面板跳回主界面（这样面板能一直挂着当控制台）。
@@ -482,10 +550,18 @@ class OverlayService : Service() {
                 pkg == "com.android.systemui" -> U.toast("当前是系统界面，请切到目标应用再点")
                 else -> {
                     val p = Store.cfg.current
-                    p.pkgFilter = pkg
-                    Store.save()
-                    U.vibrate(20)
-                    U.toast("已绑定：${Engine.appLabel(pkg)}")
+                    // 已经在列表里就当作「取消这一个」，免得重复点不知道有没有生效
+                    if (pkg in p.boundPkgs) {
+                        p.removeBound(pkg)
+                        Store.save()
+                        U.vibrate(12)
+                        U.toast("已移除：${Engine.appLabel(pkg)}（还剩 ${p.boundPkgs.size} 个）")
+                    } else {
+                        p.addBound(pkg)
+                        Store.save()
+                        U.vibrate(20)
+                        U.toast("已加入：${Engine.appLabel(pkg)}（共 ${p.boundPkgs.size} 个）")
+                    }
                 }
             }
             showPanel()
@@ -549,7 +625,45 @@ class OverlayService : Service() {
         ballIcon.text = if (running) (if (paused) "Ⅱ" else "■") else "▶"
     }
 
-    private fun showPanel() {
+    /** 只把悬浮球放出来（回主界面时用）：不展开面板、不碰编号点 */
+    private fun ensureShown() {
+        // 站在助手自己的界面里就永远不挂球：系统重启服务、通知栏、面板 SHOW 哪条路都拦得住
+        if (App.uiForeground) return
+        if (!Settings.canDrawOverlays(this)) return
+        if (!shown) {
+            root.visibility = View.VISIBLE
+            runCatching { wm.addView(root, lp) }
+                .onFailure {
+                    U.toast("悬浮窗添加失败：${it.message}")
+                    stopSelf()
+                    return
+                }
+            shown = true
+            isShown.set(true)
+        }
+        expandTo(false)
+        runCatching { refreshButtons() }
+    }
+
+    /**
+     * 在本应用自己的界面里彻底不显示悬浮窗（用户要求：助手界面里不需要球和面板），
+     * 离开后再放出来。只摘/挂窗口，不动 showPoints 和脚本状态，切回去原样还在。
+     */
+    private fun applyAppMode(on: Boolean) {
+        if (on) {
+            if (shown) {
+                runCatching { wm.removeView(root) }
+                shown = false
+                isShown.set(false)
+            }
+        } else {
+            ensureShown()
+        }
+    }
+
+    private fun showPanel(force: Boolean = false) {
+        if (App.uiForeground) return   // 助手界面里不弹面板
+        if (!force && Store.cfg.panelHidden) return   // 用户点过 ✕，等他回 App 再说
         if (!Settings.canDrawOverlays(this)) {
             U.toast("请先授予悬浮窗权限")
             U.openOverlay()
@@ -600,6 +714,17 @@ class OverlayService : Service() {
         syncPointsWithPanel(false)
         expandTo(false)
         runCatching { refreshButtons() }
+    }
+
+    /**
+     * ✕「这会儿不用了」（v2.18 用户要求）：**停脚本 + 面板和球一起收掉**。
+     * 之后不会再自动冒出来（panelHidden 记着），回到 App 主界面才重新出现 —— 主界面 onResume 里放开。
+     */
+    private fun closeAll() {
+        Engine.stop("已关闭")
+        hideAll()
+        Store.cfg.panelHidden = true
+        runCatching { Store.save() }
     }
 
     private fun hideAll() {
@@ -657,6 +782,11 @@ class OverlayService : Service() {
             lp.y = ballY
         }
         runCatching { wm.updateViewLayout(root, lp) }
+        // 标记层在无障碍层（比面板更靠上）：展开时整层让位，收起后按球的新位置重算把手
+        MarkerLayer.setOverlayExpanded(expand)
+        MarkerLayer.refreshForOverlay()
+        // 刚 addView 时 root 还没量出宽高，等这一帧布局完再算一次，避免把手压到球上
+        runCatching { root.post { MarkerLayer.refreshForOverlay() } }
     }
 
     /** 统一处理球与标题栏的拖动 / 点击 / 长按 */
@@ -727,6 +857,8 @@ class OverlayService : Service() {
                         }
                         runCatching { wm.updateViewLayout(root, lp) }
                         panelY = lp.y
+                        // 球/面板挪了位置：编号把手重新让位，别压在新的位置上
+                        MarkerLayer.refreshForOverlay()
                     } else if (!longFired && SystemClock.elapsedRealtime() - downAt < 400) {
                         onTap(false)
                     }
@@ -752,6 +884,25 @@ class OverlayService : Service() {
         if (Engine.running.value) {
             Engine.stop("已停止（悬浮球）")
             U.vibrate(30)
+            refreshButtons()
+            return
+        }
+        // 自己的界面里一点就点到自己的按钮，等于把 App 当靶子 —— 直接拦住
+        if (App.uiForeground) {
+            U.toast("回到要操作的 App 再开始（这里是轻点助手自己的界面）")
+            return
+        }
+        // v2.26：开了「按顺序跑启用方案」就由这里按顺序跑，助手界面里不再有开始按钮
+        if (Store.cfg.combo) {
+            val n = Store.cfg.profiles.count { it.enabled && it.actions.any { a -> a.enabled } }
+            if (n == 0) {
+                U.toast("没有启用的方案，长按球打开面板设置")
+                expandTo(true)
+                return
+            }
+            U.toast("按顺序跑 $n 个方案")
+            Engine.startCombo()
+            U.vibrate(20)
             refreshButtons()
             return
         }
@@ -840,13 +991,23 @@ class OverlayService : Service() {
             U.toast("找图找色需要 Android 11 及以上")
             return
         }
-        hideAll()
-        FindFlows.pickTemplate(0) { name ->
+        // v2.29：不要 removeView 整个窗口 —— 合成器还会留一帧，刚截的图里会带上悬浮球
+        // （点图预览里能看到球，框到那一块就永远匹配不上）。改成收面板 + 直接把窗口 GONE。
+        expandTo(false)
+        setRootVisible(false)
+        FindFlows.pickTemplate(0) { name, cx, cy ->
             if (name != null) {
                 val p = Store.cfg.current
-                p.actions.add(Action(AType.FIND, tpl = name, sim = 85, waitMs = 4000))
+                // v2.29：锚点 = 框的位置；同屏有几处都像时默认选「离锚点最近」的那处，
+                // 分屏/双开时不会莫名其妙点到另一半的同名按钮。
+                p.actions.add(
+                    Action(
+                        AType.FIND, x = cx, y = cy, tpl = name, sim = 85, waitMs = 4000,
+                        pickMode = 3
+                    )
+                )
                 Store.save()
-                U.toast("已加一条「找图点击」，到动作页可调相似度/等待时长")
+                U.toast("已加一条「找图点击」· 点你框的那一处")
             }
             showPanel()
         }
