@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">轻点助手</string>
+    <string name="accessibility_desc">轻点助手需要无障碍服务来执行点击、滑动等手势操作，并读取当前屏幕文字用于条件触发。所有操作均在本机完成，不联网、不上传任何数据。</string>
+</resources>
